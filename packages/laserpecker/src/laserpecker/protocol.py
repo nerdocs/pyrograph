@@ -79,6 +79,7 @@ class WorkMode(IntEnum):
     ENGRAVING = 1  # a job is running; `rate` counts up
     PREVIEW = 2  # a preview is running
     ERROR = 5  # LDS aborts a job on this value
+    ASLEEP = 7  # LP5 after a long press of its pause button: lights and fan off, commands ignored
     IDLE = 6  # ready / job finished
 
 

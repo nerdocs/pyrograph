@@ -69,6 +69,7 @@ _COLOUR = {
     DeviceState.RUNNING: "#1c7ed6",
     DeviceState.PAUSED: "#d9a406",
     DeviceState.ERROR: "#d63939",
+    DeviceState.ASLEEP: "#808080",
 }
 
 
@@ -327,6 +328,12 @@ class DeviceWorker(QObject):
         while not self._stop:
             state = self.device.status()
             self.status.emit(state)
+            if state.state is DeviceState.ASLEEP:
+                # Put to sleep mid-job: it ignores commands now, an abort included, and the job did not
+                # finish. Say so rather than letting the wait read it as done.
+                self._stop = True
+                self.failed.emit(f"Engraving interrupted: the machine is {state.message or 'asleep'}")
+                return
             if state.blocked:
                 # The guard opened mid-job, say. Whatever the machine does on its own, the job ends here.
                 self._stop = True
@@ -407,6 +414,8 @@ class DevicePanel(QWidget):
         self._busy = False
         self._blocked = ""
         """Why the device says no job may start (guard open, free mode), or empty."""
+        self._asleep = False
+        """The device is on standby and ignores commands: neither framing nor engraving."""
         self._picked = False
         """Whether the connection was chosen by hand. Autodetection then keeps out of the way."""
 
@@ -698,6 +707,7 @@ class DevicePanel(QWidget):
         self._connected = False
         self._framing = False
         self._blocked = ""
+        self._asleep = False
         self.connect_button.setText("Connect")
         self.connect_button.setEnabled(True)
         self.machine.setEnabled(True)
@@ -718,8 +728,9 @@ class DevicePanel(QWidget):
             self.leave_free_mode_requested.emit()
 
     def _show_status(self, status: DeviceStatus) -> None:
-        if status.blocked != self._blocked:
-            self._blocked = status.blocked
+        asleep = status.state is DeviceState.ASLEEP
+        if status.blocked != self._blocked or asleep != self._asleep:
+            self._blocked, self._asleep = status.blocked, asleep
             self._update_buttons()
         if self._framing and status.state is not DeviceState.ERROR:
             # The panel names what was started; the device only ever knows it is "running" — and for the
@@ -728,7 +739,8 @@ class DevicePanel(QWidget):
             # the label and goes again when the guard is closed.
             self._show_framing()
             return
-        if status.blocked and status.state is not DeviceState.OFFLINE:
+        # Asleep says more than any block: its fan is off, so it would read as "fan unplugged" otherwise.
+        if status.blocked and status.state not in (DeviceState.OFFLINE, DeviceState.ASLEEP):
             # Said in so many words, whatever else is going on: it is why Engrave is off.
             self.state_dot.setStyleSheet(f"color: {_COLOUR[DeviceState.ERROR]}")
             self.state_text.setText(status.blocked)
@@ -781,7 +793,7 @@ class DevicePanel(QWidget):
         self.state_text.setText(f"framing — {self._blocked}" if self._blocked else "framing")
 
     def _update_buttons(self) -> None:
-        idle = self._connected and not self._busy and not self._framing
+        idle = self._connected and not self._busy and not self._framing and not self._asleep
         may_engrave = idle and not self._blocked
         self.frame_button.setEnabled(idle)
         self.engrave_button.setEnabled(may_engrave)

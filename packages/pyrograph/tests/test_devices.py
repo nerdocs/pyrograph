@@ -326,3 +326,13 @@ def test_an_lp2_is_not_blocked_by_error_1_or_free_mode(device):
     lp2 = LaserPeckerDevice(LaserPecker(transport))
     assert lp2.free_mode is None, "free mode is not looked at on an LP2"
     assert lp2.status().blocked == ""
+
+
+def test_an_lp5_on_standby_reports_asleep(device):
+    """Mode 7, measured on an LP5 after a long press of its pause button."""
+    from laserpecker.protocol import WorkMode
+
+    device.driver.transport._mode = WorkMode.ASLEEP
+    status = device.status()
+    assert status.state is DeviceState.ASLEEP
+    assert "pause button" in status.message

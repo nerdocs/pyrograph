@@ -102,11 +102,17 @@ def blocked_reason(raw, free_mode: bool | None, model: models.Model) -> str:
     return FREE_MODE if free_mode else ""
 
 
+#: What an LP5 on standby says: nothing sent from here wakes it (stop, alarm off, continue and G-code all
+#: tried), only its own button.
+ASLEEP = "asleep — wake it with the pause button on the machine"
+
+
 _STATE = {
     WorkMode.IDLE: DeviceState.IDLE,
     WorkMode.ENGRAVING: DeviceState.RUNNING,
     WorkMode.PREVIEW: DeviceState.RUNNING,
     WorkMode.ERROR: DeviceState.ERROR,
+    WorkMode.ASLEEP: DeviceState.ASLEEP,
 }
 
 
@@ -154,7 +160,7 @@ class LaserPeckerDevice:
         if raw.w_state == 4:  # held — the same value the driver's status uses to mean "not finished"
             return DeviceStatus(DeviceState.PAUSED, progress=raw.rate, blocked=blocked)
         state = _STATE.get(raw.mode, DeviceState.IDLE)
-        message = raw.error_text if state is DeviceState.ERROR else ""
+        message = raw.error_text if state is DeviceState.ERROR else ASLEEP if state is DeviceState.ASLEEP else ""
         return DeviceStatus(state, progress=raw.rate, message=message, blocked=blocked)
 
     def frame(self, bounds: Rect, power: int = 1) -> None:
