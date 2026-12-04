@@ -39,9 +39,11 @@ def test_the_upload_arrives_whole_and_the_file_is_listed():
     file_id = device.engrave_image(Image.linear_gradient("L"), x_mm=40, y_mm=40, width_mm=15)
     device.wait_until_done(poll=0.0)
 
-    # 15 mm at 254 dpi is 150 px square, preceded by the 64-byte header.
+    # 15 mm at 254 dpi is 150 px square, plus a blank column each side, after the 64-byte header.
     assert len(device.transport.uploads) == 1
-    assert len(device.transport.uploads[0]) == 64 + 150 * 150
+    assert len(device.transport.uploads[0]) == 64 + 152 * 150
+    # 40 mm is pixel 400; the padding starts one pixel earlier so the motif stays put.
+    assert int.from_bytes(device.transport.uploads[0][10:12], "big") == 399
     assert device.file_ids() == [file_id]
 
 

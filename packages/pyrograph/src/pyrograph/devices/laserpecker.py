@@ -6,8 +6,11 @@ the work-mode numbers. Above this module a laser is a laser.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from laserpecker import models
 from laserpecker.device import LaserPecker
+from laserpecker.imaging import pad_for_upload
 from laserpecker.protocol import (
     ProtocolError,
     Query,
@@ -70,6 +73,13 @@ def detect_model(driver: LaserPecker) -> tuple[models.Model, int | None]:
     return models.model_for_version(version) or models.LP2, version
 
 
+def padded(job: RasterJob) -> RasterJob:
+    """The job with a blank column each side of its raster, placed so the motif does not move
+    (:func:`~laserpecker.imaging.pad_for_upload` says why every raster gets one)."""
+    raster, x_mm = pad_for_upload(job.raster, job.x_mm, job.dpi)
+    return replace(job, raster=raster, x_mm=x_mm)
+
+
 _STATE = {
     WorkMode.IDLE: DeviceState.IDLE,
     WorkMode.ENGRAVING: DeviceState.RUNNING,
@@ -123,6 +133,7 @@ class LaserPeckerDevice:
                 f"use one of {', '.join(str(d) for d in self.profile.dpi_steps)}"
             )
         ltype, frequency = self._laser_settings(job.params.laser_nm, job.params.frequency_khz)
+        job = padded(job)
         file_id = self.driver.upload_raster(
             job.raster, job.x_mm, job.y_mm, job.dpi, px, name, progress
         )

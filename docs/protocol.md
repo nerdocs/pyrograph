@@ -553,6 +553,15 @@ switches to 2 and `w_state` to 2. `0x02` state 3 stops it, but the device needs 
 polling the status right away still reports the preview. LDS sleeps one second after every stop for this
 reason. After the preview ends, `w_state` reads 255.
 
+### Rows that burn at both ends get a stray line (LP5)
+
+Measured on an LP5, firmware 8.0.0, 1064 nm, every resolution from 1K to 8K: a raster whose row burns at
+both its first and its last pixel gets a horizontal line drawn across that row, although the uploaded
+bitmap is clean. Text "BV26" showed it exactly on the rows where the B's stem and the 6's outer curve
+touch the two edges. A blank (`0xFF`) column on each side, with the origin moved one pixel left so the
+motif stays put, removes it. The driver pads every raster this way (`imaging.pad_for_upload`); on other
+models it only costs two columns.
+
 ## 8. Open questions
 
 * Semantics of `w_state` beyond "4 = running".

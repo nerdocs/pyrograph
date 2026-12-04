@@ -20,6 +20,47 @@ class Raster:
     packed: bool
 
 
+def unpack_bits(packed: bytes, width: int, height: int) -> list[int]:
+    """The inverse of :func:`pack_bits`: one value per pixel, 0 = burn, 255 = skip."""
+    stride = (width + 7) // 8
+    return [
+        255 if packed[y * stride + (x >> 3)] & (0x80 >> (x & 7)) else 0
+        for y in range(height)
+        for x in range(width)
+    ]
+
+
+def pad_columns(raster: Raster, left: int = 1, right: int = 1) -> Raster:
+    """Add blank (non-burning) columns to the sides of a raster, packed or not. See :func:`pad_for_upload`."""
+    width = raster.width + left + right
+    pixels = unpack_bits(raster.payload, raster.width, raster.height) if raster.packed else raster.payload
+    padded = bytearray()
+    for y in range(raster.height):
+        padded += b"\xff" * left
+        padded += bytes(pixels[y * raster.width : (y + 1) * raster.width])
+        padded += b"\xff" * right
+    if raster.packed:
+        return Raster(width, raster.height, pack_bits(list(padded), width, raster.height), packed=True)
+    return Raster(width, raster.height, bytes(padded), packed=False)
+
+
+def pad_for_upload(raster: Raster, x_mm: float, dpi: float) -> tuple[Raster, float]:
+    """The raster with a blank column on each side, and the X origin that keeps the motif in place.
+
+    An LP5 burns a stray horizontal line across every row whose first *and* last pixel both burn
+    (measured on firmware 8.0.0, at every resolution, and gone with this padding). Every raster gets it:
+    blank columns cost nothing on any model. The origin moves one pixel left to make room; at the left
+    edge of the bed there is none, so only the right side is padded — one blank end is enough.
+
+    Returns the padded raster and the new ``x_mm``, which truncates to exactly one device pixel less.
+    """
+    scale = dpi / 25.4
+    nx = max(0, int(x_mm * scale))
+    left = 1 if nx > 0 else 0
+    # Half a pixel in, so the truncation to device pixels lands on nx - left and not one short.
+    return pad_columns(raster, left=left, right=1), (nx - left + 0.5) / scale
+
+
 def adjust_levels(pixels: list[int], brightness: float = 0.0, contrast: float = 0.0) -> list[int]:
     """Shift brightness and stretch contrast before dithering. Both range from -100 to 100, 0 = unchanged.
 

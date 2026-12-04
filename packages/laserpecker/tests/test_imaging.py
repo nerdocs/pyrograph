@@ -83,3 +83,33 @@ def test_moving_or_rescaling_an_image_changes_the_file_id():
     assert file_id_for_raster(raster, 100, 0, 4, 254.0) != at_origin
     assert file_id_for_raster(raster, 0, 100, 4, 254.0) != at_origin
     assert file_id_for_raster(raster, 0, 0, 2, 508.0) != at_origin
+
+
+def test_padding_adds_blank_columns_and_keeps_every_row():
+    from laserpecker.imaging import Raster, pad_columns
+
+    raster = Raster(3, 2, bytes([0, 255, 0, 0, 0, 0]), packed=False)
+    padded = pad_columns(raster)
+    assert (padded.width, padded.height) == (5, 2)
+    assert padded.payload == bytes([255, 0, 255, 0, 255, 255, 0, 0, 0, 255])
+    assert pad_columns(raster, left=0).payload[:4] == bytes([0, 255, 0, 255])
+
+
+def test_padding_a_packed_raster_keeps_it_packed():
+    from laserpecker.imaging import Raster, pack_bits, pad_columns, unpack_bits
+
+    pixels = [0, 255, 0, 0, 0, 0, 0, 0, 0, 255]  # 5 x 2
+    raster = Raster(5, 2, pack_bits(pixels, 5, 2), packed=True)
+    padded = pad_columns(raster)
+    assert padded.packed and padded.width == 7
+    assert unpack_bits(padded.payload, 7, 2) == [255, 0, 255, 0, 0, 0, 255, 255, 0, 0, 0, 0, 255, 255]
+
+
+def test_padding_keeps_the_motif_in_place():
+    from laserpecker.imaging import Raster, pad_for_upload
+
+    raster = Raster(4, 1, bytes(4), packed=False)
+    padded, x_mm = pad_for_upload(raster, 10.0, 254.0)  # 254 dpi: 10 px per mm, so nx 100
+    assert int(x_mm * 10) == 99 and padded.width == 6
+    padded, x_mm = pad_for_upload(raster, 0.0, 254.0)
+    assert int(x_mm * 10) == 0 and padded.width == 5, "no room on the left at the bed edge"

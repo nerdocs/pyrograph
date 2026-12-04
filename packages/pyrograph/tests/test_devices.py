@@ -72,8 +72,10 @@ def test_a_silent_device_is_offline():
 
 def test_the_upload_carries_the_whole_raster(device, job):
     device.run(job)
-    # 64-byte header plus one byte per pixel.
-    assert len(device.driver.transport.uploads[0]) == 64 + job.raster.width * job.raster.height
+    # 64-byte header plus one byte per pixel, including the blank column(s) added at the sides.
+    width, height, _nx, _rows = _uploaded(device)
+    assert len(device.driver.transport.uploads[0]) == 64 + width * height
+    assert height == job.raster.height
 
 
 def test_an_unsupported_resolution_is_refused(device, job):
@@ -220,3 +222,52 @@ def test_the_lp5_profile_offers_both_lasers_and_named_resolutions():
     assert LP5.laser(450).frequency_khz is None
     assert [name for name, _dpi in LP5.dpi_presets] == ["1K", "2K", "4K", "8K"]
     assert LP2.lasers == (), "nothing to choose on a one-laser machine"
+
+
+def _uploaded(device):
+    """Width, height, nx and pixel rows of the raster the device received."""
+    upload = device.driver.transport.uploads[-1]
+    header, payload = upload[:64], upload[64:]
+    width, height = int.from_bytes(header[1:3], "big"), int.from_bytes(header[3:5], "big")
+    nx = int.from_bytes(header[10:12], "big")
+    rows = [payload[y * width : (y + 1) * width] for y in range(height)]
+    return width, height, nx, rows
+
+
+def test_the_lp5_gets_a_blank_column_on_each_side_and_the_motif_stays_put(png_bytes):
+    """The LP5 draws a line across rows that burn at both ends; no uploaded row may do that."""
+    from dataclasses import replace
+
+    job = replace(_lp5_job(png_bytes), x_mm=50.0, y_mm=40.0)
+    device = LaserPeckerDevice(LaserPecker(_reporting_version(800)))
+    device.run(job)
+    width, height, nx, rows = _uploaded(device)
+    assert (width, height) == (job.raster.width + 2, job.raster.height)
+    assert nx == job.x_px - 1, "shifted one pixel left so the motif lands where it did"
+    assert all(row[0] == 255 and row[-1] == 255 for row in rows)
+    assert b"".join(row[1:-1] for row in rows) == job.raster.payload
+    ltype_and_frequency = _print_start(device)
+    assert ltype_and_frequency == (0, 60)
+    from laserpecker.protocol import Func
+
+    frame = [f for f in device.driver.transport.commands if f[3] == Func.PRINT][-1]
+    assert int.from_bytes(frame[4 + 7 : 4 + 9], "big") == job.x_px - 1, "print start agrees with the header"
+
+
+def test_at_the_bed_edge_only_the_right_side_is_padded(png_bytes):
+    from dataclasses import replace
+
+    job = replace(_lp5_job(png_bytes), x_mm=0.0)
+    device = LaserPeckerDevice(LaserPecker(_reporting_version(800)))
+    device.run(job)
+    width, _height, nx, rows = _uploaded(device)
+    assert (width, nx) == (job.raster.width + 1, 0)
+    assert all(row[-1] == 255 for row in rows)
+
+
+def test_every_machine_gets_the_padding(device, job):
+    """Blank columns cost nothing anywhere, so the LP2 gets them as well."""
+    device.run(job)
+    width, _height, _nx, rows = _uploaded(device)
+    assert width > job.raster.width
+    assert all(row[-1] == 255 for row in rows)

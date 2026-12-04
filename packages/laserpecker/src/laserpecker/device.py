@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass
 
 from . import protocol as p
-from .imaging import Raster, file_id_for_raster, image_to_raster
+from .imaging import Raster, file_id_for_raster, image_to_raster, pad_for_upload
 from .transport import SerialTransport, Transport, TransportError, write_bulk
 
 #: DPI steps LP2 supports, mapped to the ``px`` byte of the raster header.
@@ -191,6 +191,7 @@ class LaserPecker:
         """Dither, upload and start an engraving job. Returns the file ID."""
         dpi = LP2_DPI[px]
         raster = image_to_raster(image, width_mm, dpi, packed=packed, brightness=brightness, contrast=contrast)
+        raster, x_mm = pad_for_upload(raster, x_mm, dpi)
         file_id = self.upload_raster(raster, x_mm, y_mm, dpi, px, name, progress)
 
         scale = dpi / 25.4
