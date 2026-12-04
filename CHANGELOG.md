@@ -81,3 +81,21 @@
 - Fixed: a galvo job with more than one pass uploaded each pass but only ever marked the first.
 - Fixed: a hidden SVG group was imported anyway, and `style="display:none"` — Inkscape's spelling — was ignored.
 - Fixed: SVG arc flags written without a separator (`a5 5 0 0130 0`) made the import fail.
+- LaserPecker 5 support, verified on an LP5 (firmware 8.0.0): the model is read from the firmware version
+  and sets the work area (160 × 160 mm, best area 120 × 160 outlined), resolutions and lasers, from LDS'
+  device table. Connecting sizes the work area to the machine; an unknown model falls back to the LP2 and says so.
+- Laser and pulse frequency per layer: 450 nm or 1064 nm on the LP5, 26–60 kHz for the 1064 nm laser, sent
+  the way LDS sends them; a laser or frequency the machine lacks is refused before anything is uploaded.
+- Resolution presets (1K / 2K / 4K / 8K) beside the DPI field, from the machine's own names.
+- LP5 rasters are sent packed (`0x60`), as LDS sends them. The LP5's unpacked runner burns every
+  right-to-left row wrongly (a line straight across, or nothing); the packed one burns both directions and
+  applies the layer's power. The LP2 keeps unpacked rasters.
+- On the LP5, engraving is blocked while the device reports "not in a safe state" (guard open or fan
+  unplugged), re-checked at the start of every layer, and a running job is stopped when it appears. Framing
+  stays allowed. Free mode is detected and not supported; PyroGraph offers to switch it back off. Per model
+  (`Model.safety_interlock`): the LP2 reports the same error after boot and engraves regardless, so it is
+  left as it was.
+- Device settings read and write (`func 0x06`, byte-identical to LDS), verified by toggling free mode on an LP5.
+- Ctrl+C in the terminal closes the window the way File → Quit does.
+- Laser parameters a version does not know are ignored when a `.pyg` is opened, so files from newer
+  versions still open. (Versions before this one refuse files that carry the new laser fields.)
