@@ -329,10 +329,10 @@ class MainWindow(QMainWindow):
     def _layer_selected(self, index: int) -> None:
         self.canvas.target_layer = max(0, index)
 
-    def _device_ready(self, ready: bool) -> None:
+    def _device_ready(self, frame: bool, engrave: bool) -> None:
         """The panel's own buttons know this; the menu and the toolbar have to be told."""
-        self.act_frame.setEnabled(ready)
-        self.act_engrave.setEnabled(ready)
+        self.act_frame.setEnabled(frame)
+        self.act_engrave.setEnabled(engrave)
 
     def copy(self) -> None:
         self._clipboard = [self.document.object(i).clone() for i in self.canvas.selection]

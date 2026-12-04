@@ -22,3 +22,7 @@ def test_lp5_resolutions_and_lasers():
     assert LP5.dpi_px[846.66666] == 1
     assert [laser.wavelength_nm for laser in LP5.lasers] == [450, 1064]
     assert LP5.has_frequency and not LP2.has_frequency
+
+
+def test_only_the_lp5_has_a_checked_safety_interlock():
+    assert LP5.safety_interlock and not LP2.safety_interlock

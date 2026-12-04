@@ -95,6 +95,9 @@ class DeviceWorker(QObject):
     found = Signal(list)
     """Result of a Bluetooth scan: ``(address, name)`` pairs, possibly empty."""
 
+    free_mode_found = Signal()
+    """The engraver just connected is in free mode, which PyroGraph does not support."""
+
     def __init__(self) -> None:
         super().__init__()
         self.device: LaserPeckerDevice | None = None
@@ -121,8 +124,32 @@ class DeviceWorker(QObject):
             return
         self._warn_if_guessed(self.device)
         self.opened.emit(self.device.profile)
+        if getattr(self.device, "free_mode", False):
+            self.free_mode_found.emit()
         self._poll()
         self._timer.start()
+
+    @Slot()
+    def leave_free_mode(self) -> None:
+        """Switch the engraver back to safe mode — the one free-mode change PyroGraph makes."""
+        if self.device is None:
+            return
+        try:
+            if not self.device.leave_free_mode():
+                self.failed.emit("The engraver did not leave free mode. Switch it off in the vendor app.")
+        except Exception as error:
+            self.failed.emit(f"Could not switch free mode off: {error}")
+        self._poll()
+
+    def _blocked(self) -> str:
+        """Ask the device whether a job may start right now; the reason if not, empty if it may.
+
+        Asked again at the moment of starting, not taken from the last poll: a guard opened a second ago
+        must stop the job, and the button the user pressed was enabled before that.
+        """
+        status = self.device.status()
+        self.status.emit(status)
+        return status.blocked
 
     def _warn_if_guessed(self, device: LaserDevice) -> None:
         """Say so when a LaserPecker's model was assumed rather than recognised.
@@ -201,6 +228,8 @@ class DeviceWorker(QObject):
     def frame(self, bounds, power: int) -> None:
         if self.device is None:
             return
+        # Not checked against ``blocked``: that is about burning. Framing at the lowest power with the
+        # guard open is how an LP5 is meant to be lined up, and LDS allows it too.
         self._framing, self._traced = True, False
         self.framing.emit(True)
         try:
@@ -240,6 +269,11 @@ class DeviceWorker(QObject):
             for index, layer in enumerate(document.layers):
                 if not layer.visible or self._stop:
                     continue
+                blocked = self._blocked()
+                if blocked:
+                    self._stop = True
+                    self.failed.emit(f"Not engraving: {blocked}")
+                    break
                 layer.params.dpi = self.device.profile.nearest_dpi(layer.params.dpi)
                 self.progress.emit(f"preparing {layer.name}", 0)
                 job = self._build_job(document, index)
@@ -293,6 +327,12 @@ class DeviceWorker(QObject):
         while not self._stop:
             state = self.device.status()
             self.status.emit(state)
+            if state.blocked:
+                # The guard opened mid-job, say. Whatever the machine does on its own, the job ends here.
+                self._stop = True
+                self.device.abort()
+                self.failed.emit(f"Engraving stopped: {state.blocked}")
+                return
             if state.state in _ACTIVE:
                 started = True
             elif started or waited_ms >= START_TIMEOUT_MS:
@@ -347,12 +387,17 @@ class DevicePanel(QWidget):
     pause_requested = Signal(bool)
     abort_requested = Signal()
 
-    ready_changed = Signal(bool)
-    """Whether a job may be started right now — the window's Frame and Engrave actions follow it."""
+    ready_changed = Signal(bool, bool)
+    """Whether framing, and whether engraving, may start right now — the window's actions follow them.
+
+    Separate because the safety interlock only stops engraving: an open guard is how a workpiece is
+    lined up by framing."""
 
     machine_opened = Signal(object)
     """A machine is connected; carries its :class:`~pyrograph.devices.DeviceProfile` so the window can
     size the work area to it."""
+
+    leave_free_mode_requested = Signal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -360,6 +405,8 @@ class DevicePanel(QWidget):
         self._connected = False
         self._framing = False
         self._busy = False
+        self._blocked = ""
+        """Why the device says no job may start (guard open, free mode), or empty."""
         self._picked = False
         """Whether the connection was chosen by hand. Autodetection then keeps out of the way."""
 
@@ -467,6 +514,8 @@ class DevicePanel(QWidget):
         self.worker.busy.connect(self._set_busy)
         self.worker.framing.connect(self._set_framing)
         self.worker.found.connect(self._found)
+        self.worker.free_mode_found.connect(self._offer_safe_mode)
+        self.leave_free_mode_requested.connect(self.worker.leave_free_mode)
         self._thread.start()
         self._update_buttons()
 
@@ -648,6 +697,7 @@ class DevicePanel(QWidget):
             self.machine.setItemText(index, _MACHINES[self.machine.itemData(index)][0])
         self._connected = False
         self._framing = False
+        self._blocked = ""
         self.connect_button.setText("Connect")
         self.connect_button.setEnabled(True)
         self.machine.setEnabled(True)
@@ -656,11 +706,32 @@ class DevicePanel(QWidget):
         self._show_status(DeviceStatus(DeviceState.OFFLINE, message="not connected"))
         self._update_buttons()
 
+    def _offer_safe_mode(self) -> None:
+        answer = QMessageBox.question(
+            self,
+            "Free mode",
+            "This engraver is in free mode, which lets it engrave with the guard open.\n\n"
+            "Free mode is currently not supported with PyroGraph, so Engrave stays off while it is on.\n\n"
+            "Switch the engraver back to safe mode?",
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.leave_free_mode_requested.emit()
+
     def _show_status(self, status: DeviceStatus) -> None:
+        if status.blocked != self._blocked:
+            self._blocked = status.blocked
+            self._update_buttons()
         if self._framing and status.state is not DeviceState.ERROR:
             # The panel names what was started; the device only ever knows it is "running" — and for the
             # first poll after the command, not even that. An error is the one thing worth interrupting
-            # the label for.
+            # the label for. A block is not: framing with the guard open is allowed, so it rides along in
+            # the label and goes again when the guard is closed.
+            self._show_framing()
+            return
+        if status.blocked and status.state is not DeviceState.OFFLINE:
+            # Said in so many words, whatever else is going on: it is why Engrave is off.
+            self.state_dot.setStyleSheet(f"color: {_COLOUR[DeviceState.ERROR]}")
+            self.state_text.setText(status.blocked)
             return
         self.state_dot.setStyleSheet(f"color: {_COLOUR[status.state]}")
         self.state_text.setText(f"{status.state.value} {status.message}".strip())
@@ -701,14 +772,19 @@ class DevicePanel(QWidget):
         self._framing = framing
         self._update_buttons()
         if framing:
-            # Name the state after what was started. The device only knows it is "running".
-            self.state_dot.setStyleSheet(f"color: {_COLOUR[DeviceState.RUNNING]}")
-            self.state_text.setText("framing")
+            self._show_framing()
+
+    def _show_framing(self) -> None:
+        """Name the state after what was started — the device only knows it is "running" — with the reason
+        Engrave is off, if there is one, since that is still worth knowing before the frame is stopped."""
+        self.state_dot.setStyleSheet(f"color: {_COLOUR[DeviceState.RUNNING]}")
+        self.state_text.setText(f"framing — {self._blocked}" if self._blocked else "framing")
 
     def _update_buttons(self) -> None:
         idle = self._connected and not self._busy and not self._framing
+        may_engrave = idle and not self._blocked
         self.frame_button.setEnabled(idle)
-        self.engrave_button.setEnabled(idle)
+        self.engrave_button.setEnabled(may_engrave)
         self.stop_button.setEnabled(self._connected and self._framing)
         self.pause_button.setEnabled(self._connected and self._busy)
         self.abort_button.setEnabled(self._connected and self._busy)
@@ -718,4 +794,4 @@ class DevicePanel(QWidget):
         # One writer per link: a scan on the worker thread would sit in front of the next status poll.
         self.scan_button.setEnabled(not self._connected)
         # The window's toolbar has the same two actions and no way of knowing any of this.
-        self.ready_changed.emit(idle)
+        self.ready_changed.emit(idle, may_engrave)

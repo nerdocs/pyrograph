@@ -47,6 +47,13 @@ class DeviceStatus:
     state: DeviceState
     progress: int | None = None
     message: str = ""
+    blocked: str = ""
+    """Why no engraving may start right now — an open guard, an unsupported mode — or empty when it may.
+
+    Separate from ``state``: an LP5 with its guard open is idle, not in error, and says so; it just must
+    not engrave. Framing is not affected — at the lowest power with the guard open is how an LP5 is meant
+    to be lined up. The GUI shows the reason, keeps Engrave off while it is set, and stops a job that is
+    running when it appears."""
 
 
 @dataclass(frozen=True)

@@ -66,3 +66,11 @@ def test_stop_returns_the_device_to_idle():
 
     device.abort()
     assert device.status().mode == p.WorkMode.IDLE
+
+
+def test_free_mode_round_trip_changes_nothing_else():
+    device = _device()
+    before = device.settings()
+    assert device.set_free_mode(True)["free"] == 1
+    after = device.set_free_mode(False)
+    assert after == before

@@ -54,6 +54,14 @@ class Model:
     packed_versions: tuple[tuple[int, int], ...] = ()
     """``SW_Version`` ranges that accept 1-bit packed rasters (LDS ``supportDitheringRange``)."""
 
+    safety_interlock: bool = False
+    """Status error 1 ("not in a safe state") is known to mean an interlock is open, so no job may start.
+
+    Measured on the LP5: its front guard and its USB fan raise it. Not set for the LP2, where the same
+    error turns up right after boot and engraving works regardless — blocking there would stop machines
+    that are fine. Free-mode handling follows the same flag. Set it for a model once its meaning has been
+    checked on one."""
+
     @property
     def has_frequency(self) -> bool:
         """Some laser on this model takes a pulse frequency (LDS ``hasFrequency``)."""
@@ -92,6 +100,7 @@ LP5 = Model(
     dpi_px={254.0: 4, 508.0: 2, 846.66666: 1, 1270.0: 1},
     dpi_names={254.0: "1K", 508.0: "2K", 846.66666: "4K", 1270.0: "8K"},
     lasers=(LaserSource(0, 450, 20), LaserSource(1, 1064, 20, frequency_khz=(26, 60))),
+    safety_interlock=True,
 )
 
 #: What print start's frequency byte carries when the laser takes none — LDS' default.

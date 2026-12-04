@@ -271,3 +271,58 @@ def test_every_machine_gets_the_padding(device, job):
     width, _height, _nx, rows = _uploaded(device)
     assert width > job.raster.width
     assert all(row[-1] == 255 for row in rows)
+
+
+def test_an_open_guard_blocks_jobs_without_reading_as_an_error():
+    from pyrograph.devices.laserpecker import UNSAFE
+
+    device = LaserPeckerDevice.mock(sw_version=800)
+    device.driver.transport.error = 1  # what an LP5 reports with its front guard open
+    status = device.status()
+    assert status.state is DeviceState.IDLE
+    assert status.blocked == UNSAFE
+    device.driver.transport.error = 0
+    assert device.status().blocked == ""
+
+
+def test_free_mode_is_noticed_and_can_be_left():
+    from pyrograph.devices.laserpecker import FREE_MODE
+
+    transport = MockTransport(sw_version=800)
+    transport.settings["free"] = 1
+    device = LaserPeckerDevice(LaserPecker(transport))
+    assert device.free_mode is True
+    assert device.status().blocked == FREE_MODE
+    assert device.leave_free_mode()
+    assert transport.settings["free"] == 0
+    assert device.status().blocked == ""
+
+
+def test_an_unplugged_fan_is_named_as_the_cause():
+    """Measured on an LP5: unplugging the USB fan raises error 1 and drops cover_conn to 0."""
+    from laserpecker import models
+    from laserpecker.protocol import Status
+
+    from pyrograph.devices.laserpecker import UNSAFE, UNSAFE_FAN, blocked_reason
+
+    fan_out = Status(mode=6, w_state=255, rate=0, laser=0, speed=0, error=1, file_id=0, temp=25,
+                     z_connect=0, print_times=0, angle=0, m_state=0, r_conn=0, s_conn=0, car_conn=0,
+                     u_b_conn=2)  # fmt: skip
+    fan_out.cover_conn = 0
+    assert blocked_reason(fan_out, False, models.LP5) == UNSAFE_FAN
+    fan_out.cover_conn = 1
+    assert blocked_reason(fan_out, False, models.LP5) == UNSAFE
+    fan_out.cover_conn = None
+    assert blocked_reason(fan_out, False, models.LP5) == UNSAFE
+
+
+def test_an_lp2_is_not_blocked_by_error_1_or_free_mode(device):
+    """An LP2 reports error 1 right after boot and engraves regardless; the interlock is the LP5's."""
+    device.driver.transport.error = 1
+    assert device.status().blocked == ""
+
+    transport = MockTransport()
+    transport.settings["free"] = 1
+    lp2 = LaserPeckerDevice(LaserPecker(transport))
+    assert lp2.free_mode is None, "free mode is not looked at on an LP2"
+    assert lp2.status().blocked == ""

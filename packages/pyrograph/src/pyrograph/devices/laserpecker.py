@@ -80,6 +80,28 @@ def padded(job: RasterJob) -> RasterJob:
     return replace(job, raster=raster, x_mm=x_mm)
 
 
+#: Shown while the device reports error 1, LDS' "not in a safe state and free mode is off". On an LP5 both
+#: an open front guard and an unplugged fan raise it, and it clears as soon as the cause is gone (measured,
+#: idle and framing alike). The fan also drops ``cover_conn`` to 0, so the two can be told apart; anything
+#: else that might raise it gets the guard's wording, the likelier cause.
+UNSAFE = "Not in a safe state — is the guard open?"
+UNSAFE_FAN = "Not in a safe state — is the fan plugged in?"
+FREE_MODE = "Free mode is on, which PyroGraph does not support"
+
+
+def blocked_reason(raw, free_mode: bool | None, model: models.Model) -> str:
+    """Why a LaserPecker in this status must not engrave, or empty when it may.
+
+    Only for a model whose interlock has been checked (:attr:`~laserpecker.models.Model.safety_interlock`);
+    any other gets nothing here, as before this check existed.
+    """
+    if not model.safety_interlock:
+        return ""
+    if raw.error == 1:
+        return UNSAFE_FAN if raw.cover_conn == 0 else UNSAFE
+    return FREE_MODE if free_mode else ""
+
+
 _STATE = {
     WorkMode.IDLE: DeviceState.IDLE,
     WorkMode.ENGRAVING: DeviceState.RUNNING,
@@ -101,22 +123,39 @@ class LaserPeckerDevice:
             model, self.sw_version = detect_model(self.driver)
         self.model = model
         self.profile = profile_for_model(model)
+        self.free_mode = self._read_free_mode() if model.safety_interlock else None
+        """Whether the device is in free mode (engraving allowed without the guard). PyroGraph does not
+        support it on a model with a checked interlock: while it is on, no job may start. ``None`` if the
+        device did not say, or on a model where it is not looked at."""
+
+    def _read_free_mode(self) -> bool | None:
+        try:
+            return bool(self.driver.settings(timeout=DETECT_TIMEOUT_S).get("free", 0))
+        except (TransportError, ProtocolError):
+            return None
+
+    def leave_free_mode(self) -> bool:
+        """Switch free mode off, leaving every other setting as it is. True once the device confirms it."""
+        self.free_mode = bool(self.driver.set_free_mode(False).get("free", 1))
+        return not self.free_mode
 
     @classmethod
-    def mock(cls) -> "LaserPeckerDevice":
-        """A device that only exists in memory — for development without hardware."""
-        return cls(LaserPecker(MockTransport()))
+    def mock(cls, sw_version: int | None = None) -> "LaserPeckerDevice":
+        """A device that only exists in memory — for development without hardware. An LP2 unless
+        ``sw_version`` says otherwise (800 for an LP5)."""
+        return cls(LaserPecker(MockTransport(sw_version=sw_version)))
 
     def status(self) -> DeviceStatus:
         try:
             raw = self.driver.status()
         except TransportError as error:
             return DeviceStatus(DeviceState.OFFLINE, message=str(error))
+        blocked = blocked_reason(raw, self.free_mode, self.model)
         if raw.w_state == 4:  # held — the same value the driver's status uses to mean "not finished"
-            return DeviceStatus(DeviceState.PAUSED, progress=raw.rate)
+            return DeviceStatus(DeviceState.PAUSED, progress=raw.rate, blocked=blocked)
         state = _STATE.get(raw.mode, DeviceState.IDLE)
         message = raw.error_text if state is DeviceState.ERROR else ""
-        return DeviceStatus(state, progress=raw.rate, message=message)
+        return DeviceStatus(state, progress=raw.rate, message=message, blocked=blocked)
 
     def frame(self, bounds: Rect, power: int = 1) -> None:
         self.driver.preview(bounds.x, bounds.y, bounds.width, bounds.height, power)
