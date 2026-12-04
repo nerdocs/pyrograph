@@ -97,5 +97,8 @@
   left as it was.
 - Device settings read and write (`func 0x06`, byte-identical to LDS), verified by toggling free mode on an LP5.
 - Ctrl+C in the terminal closes the window the way File → Quit does.
+- An LP5 on standby (long press of its pause button) shows as "asleep" instead of idle: it ignores commands,
+  so Frame and Engrave are off until it is woken on the machine, and a job it falls asleep in is reported
+  as interrupted. No command found wakes it.
 - Laser parameters a version does not know are ignored when a `.pyg` is opened, so files from newer
   versions still open. (Versions before this one refuse files that carry the new laser fields.)

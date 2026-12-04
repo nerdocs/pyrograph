@@ -22,13 +22,16 @@ from ..job import RasterJob
 
 
 class DeviceState(Enum):
-    """The normalised device state. Every driver maps its own vocabulary onto these five."""
+    """The normalised device state. Every driver maps its own vocabulary onto these six."""
 
     OFFLINE = "offline"
     IDLE = "idle"
     RUNNING = "running"
     PAUSED = "paused"
     ERROR = "error"
+    ASLEEP = "asleep"
+    """Connected and answering, but on standby: it ignores commands until woken on the machine itself.
+    Nothing can be framed or engraved, and a job it falls asleep in has been interrupted."""
 
 
 @dataclass(frozen=True)

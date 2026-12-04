@@ -980,3 +980,45 @@ def test_the_machine_list_names_the_connected_model(app, monkeypatch, window):
     panel.close_requested.emit()
     assert _pump(app, lambda: not panel._connected)
     assert panel.machine.currentText() == "LaserPecker", "the family name comes back on disconnect"
+
+
+def test_an_asleep_machine_can_be_neither_framed_nor_engraved(app, window):
+    from laserpecker.protocol import WorkMode
+
+    panel = window.device
+    panel.open_requested.emit("laserpecker", "mock", "")
+    assert _pump(app, lambda: window.act_engrave.isEnabled())
+
+    panel.worker.device.driver.transport._mode = WorkMode.ASLEEP
+    assert _pump(app, lambda: not window.act_frame.isEnabled()), "asleep, frame still on"
+    assert not window.act_engrave.isEnabled()
+    assert "pause button" in panel.state_text.text()
+
+    panel.worker.device.driver.transport._mode = WorkMode.IDLE
+    assert _pump(app, lambda: window.act_frame.isEnabled() and window.act_engrave.isEnabled())
+    panel.close_requested.emit()
+    assert _pump(app, lambda: not panel._connected)
+
+
+def test_falling_asleep_mid_job_reads_as_interrupted_not_finished(app, png_bytes):
+    from laserpecker.protocol import WorkMode
+
+    from pyrograph.devices import LaserPeckerDevice
+    from pyrograph.gui.device import DeviceWorker
+
+    worker = DeviceWorker()
+    worker.device = LaserPeckerDevice.mock()
+    transport = worker.device.driver.transport
+    original = transport._status
+
+    def falls_asleep_once_running():
+        if transport._mode == WorkMode.ENGRAVING:
+            transport._mode = WorkMode.ASLEEP
+        return original()
+
+    transport._status = falls_asleep_once_running
+    said: list[str] = []
+    worker.failed.connect(said.append)
+    document = Document(layers=[Layer(objects=[ImageObject(data=png_bytes, width_mm=10.0, height_mm=10.0)])])
+    worker.engrave(document, "test")
+    assert any("interrupted" in text for text in said), said
