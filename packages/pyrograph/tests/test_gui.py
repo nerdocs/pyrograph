@@ -26,6 +26,7 @@ from pyrograph.document import (  # noqa: E402
     Path,
     PathObject,
     Point,
+    Rect,
 )
 from pyrograph.gui import arrange  # noqa: E402
 from pyrograph.gui.device import DevicePanel  # noqa: E402
@@ -396,7 +397,9 @@ def test_a_streaming_machine_is_not_polled_after_the_job(app, png_bytes):
             self.ran += 1
 
         def status(self):
-            self.polls += 1
+            # The safety check asks once before the layer starts; only asking afterwards is waiting.
+            if self.ran:
+                self.polls += 1
             return DeviceStatus(DeviceState.IDLE)
 
     document = Document(
@@ -803,6 +806,145 @@ def test_resolution_presets_jump_to_the_machines_steps(window):
     assert not any(button.isChecked() for button in buttons.values())
     window.undo()
     assert window.document.layers[0].params.dpi == 254.0
+
+
+def test_an_open_guard_turns_engrave_off_and_leaves_framing_on(app, monkeypatch, window):
+    """Framing with the guard open is how an LP5 is lined up; only burning is stopped."""
+    from pyrograph.devices.laserpecker import UNSAFE
+
+    from pyrograph.devices import LaserPeckerDevice
+
+    lp5 = LaserPeckerDevice.mock(sw_version=800)
+    monkeypatch.setattr(LaserPeckerDevice, "mock", classmethod(lambda cls: lp5))
+    panel = window.device
+    panel.open_requested.emit("laserpecker", "mock", "")
+    assert _pump(app, lambda: window.act_engrave.isEnabled())
+
+    panel.worker.device.driver.transport.error = 1
+    assert _pump(app, lambda: not window.act_engrave.isEnabled()), "guard open, engrave still on"
+    assert not panel.engrave_button.isEnabled()
+    assert panel.frame_button.isEnabled() and window.act_frame.isEnabled(), "framing must stay possible"
+    assert panel.state_text.text() == UNSAFE
+
+    panel.worker.device.driver.transport.error = 0
+    assert _pump(app, lambda: window.act_engrave.isEnabled()), "guard closed, still off"
+    panel.close_requested.emit()
+    assert _pump(app, lambda: not panel._connected)
+
+
+def test_framing_shows_the_guard_as_it_opens_and_closes(app, monkeypatch, window):
+    """Framing stays framing (blue) with the guard open; the reason comes and goes in its label."""
+    from pyrograph.devices.laserpecker import UNSAFE
+    from pyrograph.gui.device import _COLOUR
+
+    from pyrograph.devices import DeviceState, LaserPeckerDevice
+
+    lp5 = LaserPeckerDevice.mock(sw_version=800)
+    monkeypatch.setattr(LaserPeckerDevice, "mock", classmethod(lambda cls: lp5))
+    panel = window.device
+    panel.open_requested.emit("laserpecker", "mock", "")
+    assert _pump(app, lambda: panel._connected)
+    panel.frame()
+    assert _pump(app, lambda: panel._framing)
+
+    lp5.driver.transport.error = 1
+    assert _pump(app, lambda: panel.state_text.text() == f"framing — {UNSAFE}"), panel.state_text.text()
+    assert _COLOUR[DeviceState.RUNNING] in panel.state_dot.styleSheet()
+
+    lp5.driver.transport.error = 0
+    assert _pump(app, lambda: panel.state_text.text() == "framing"), "the guard closed, the label did not follow"
+    assert _COLOUR[DeviceState.RUNNING] in panel.state_dot.styleSheet()
+
+    panel.stop_frame()
+    assert _pump(app, lambda: not panel._framing)
+    panel.close_requested.emit()
+    assert _pump(app, lambda: not panel._connected)
+
+
+def test_framing_works_with_the_guard_open(app):
+    from pyrograph.devices import LaserPeckerDevice
+    from pyrograph.gui.device import DeviceWorker
+
+    worker = DeviceWorker()
+    worker.device = LaserPeckerDevice.mock(sw_version=800)
+    worker.device.driver.transport.error = 1
+    said: list[str] = []
+    worker.failed.connect(said.append)
+    worker.frame(Rect(10, 10, 20, 20), 1)
+    assert not said
+    assert any(frame[3] == 0x02 for frame in worker.device.driver.transport.commands), "no frame was sent"
+
+
+def test_a_guard_opened_after_the_button_was_pressed_still_stops_the_engraving(app, png_bytes):
+    """The worker asks again at the moment of starting; the enabled button is a second old."""
+    from pyrograph.devices import LaserPeckerDevice
+    from pyrograph.gui.device import DeviceWorker
+
+    worker = DeviceWorker()
+    worker.device = LaserPeckerDevice.mock(sw_version=800)
+    worker.device.driver.transport.error = 1
+    said: list[str] = []
+    worker.failed.connect(said.append)
+    document = Document(layers=[Layer(objects=[ImageObject(data=png_bytes, width_mm=10.0, height_mm=10.0)])])
+    worker.engrave(document, "test")
+    assert said and "Not engraving" in said[0]
+    assert worker.device.driver.transport.uploads == [], "something was sent to burn"
+
+
+def test_a_guard_opened_mid_job_aborts_it(app, png_bytes):
+    from pyrograph.devices import LaserPeckerDevice
+    from pyrograph.gui.device import DeviceWorker
+
+    worker = DeviceWorker()
+    worker.device = LaserPeckerDevice.mock(sw_version=800)
+    transport = worker.device.driver.transport
+    said: list[str] = []
+    worker.failed.connect(said.append)
+    original = transport._status
+
+    def guard_opens_once_running():
+        reply = original()
+        if transport._mode == 1:  # engraving
+            transport.error = 1
+        return reply
+
+    transport._status = guard_opens_once_running
+    document = Document(
+        layers=[Layer(objects=[ImageObject(data=png_bytes, width_mm=10.0, height_mm=10.0)])]
+    )
+    worker.engrave(document, "test")
+    assert any("Engraving stopped" in text for text in said), said
+    from laserpecker.protocol import Func
+
+    funcs = [frame[3] for frame in transport.commands]
+    started = funcs.index(Func.PRINT)
+    assert Func.STOP in funcs[started:], "the job was not aborted on the machine"
+
+
+def test_free_mode_is_offered_back_to_safe_mode_on_connect(app, monkeypatch, window):
+    from laserpecker.device import LaserPecker
+    from laserpecker.transport import MockTransport
+
+    from pyrograph.devices import LaserPeckerDevice
+
+    transport = MockTransport(sw_version=800)
+    transport.settings["free"] = 1
+    monkeypatch.setattr(LaserPeckerDevice, "mock", classmethod(lambda cls: cls(LaserPecker(transport))))
+    asked: list[str] = []
+
+    def answer(_parent, title, text, *rest):
+        asked.append(text)
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", answer)
+    panel = window.device
+    panel.open_requested.emit("laserpecker", "mock", "")
+    assert _pump(app, lambda: bool(asked)), "free mode was not mentioned"
+    assert "not supported" in asked[0]
+    assert _pump(app, lambda: transport.settings["free"] == 0), "safe mode was not restored"
+    assert _pump(app, lambda: window.act_engrave.isEnabled())
+    panel.close_requested.emit()
+    assert _pump(app, lambda: not panel._connected)
 
 
 def test_the_best_area_outline_is_only_drawn_not_hovered(window):

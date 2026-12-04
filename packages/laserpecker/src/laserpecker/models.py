@@ -63,6 +63,13 @@ class Model:
     of the row's *last* pixel. So half the rows burn a line or nothing. The ``0x60`` runner reads both
     directions correctly and applies print start's power. Measured on an LP5: packed squares burnt in both
     directions and at the power asked for. The LP2 keeps its unpacked rasters, which work."""
+    safety_interlock: bool = False
+    """Status error 1 ("not in a safe state") is known to mean an interlock is open, so no job may start.
+
+    Measured on the LP5: its front guard and its USB fan raise it. Not set for the LP2, where the same
+    error turns up right after boot and engraving works regardless — blocking there would stop machines
+    that are fine. Free-mode handling follows the same flag. Set it for a model once its meaning has been
+    checked on one."""
 
     @property
     def has_frequency(self) -> bool:
@@ -103,6 +110,7 @@ LP5 = Model(
     dpi_names={254.0: "1K", 508.0: "2K", 846.66666: "4K", 1270.0: "8K"},
     lasers=(LaserSource(0, 450, 20), LaserSource(1, 1064, 20, frequency_khz=(26, 60))),
     packed_rasters=True,
+    safety_interlock=True,
 )
 
 #: What print start's frequency byte carries when the laser takes none — LDS' default.

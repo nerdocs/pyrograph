@@ -415,6 +415,52 @@ def parse_version(buf: bytes) -> Version:
     )
 
 
+#: Settings in the order the settings query returns them from byte 4 on (LDS ``SettingResult``).
+#: ``None`` marks a byte LDS does not read.
+SETTING_FIELDS = (
+    "free", "buzzer", "view", "g_view", "safe", None, "z_flag", "z_dir", "key_view", "ir_dst",
+    "key_print", "r_flag", "s_flag", "dir", "g_pwr", "s_rep", "car_flag", "print_dir", None,
+    "overscan_flag", "led_level", "fan_level",
+)  # fmt: skip
+
+
+def parse_settings(buf: bytes) -> dict[str, int]:
+    """The device settings from a settings-query reply (state 2), by LDS' names.
+
+    Replies differ in length between models and firmware (25 bytes on an LP2, 27 on an LP5); fields past
+    the end of the payload are simply absent.
+    """
+    if len(buf) < 6 or buf[3] != Func.QUERY:
+        raise ProtocolError("not a settings reply")
+    end = buf[2] + 1  # the payload ends before the two checksum bytes
+    return {
+        name: buf[4 + i] for i, name in enumerate(SETTING_FIELDS) if name and 4 + i < end
+    }
+
+
+#: Settings in the order a settings write carries them, after its leading state byte (LDS
+#: ``settingCommand``). Not the query's order: where the query has ``safe`` and an unused byte, the write
+#: has one fixed 0. ``None`` marks a fixed 0.
+WRITE_SETTING_FIELDS = (
+    "free", "buzzer", "view", "g_view", None, "z_flag", "z_dir", "key_view", "ir_dst", "key_print",
+    "r_flag", "s_flag", "dir", "g_pwr", "s_rep", "car_flag", "print_dir", None, "overscan_flag",
+)  # fmt: skip
+
+
+def write_settings(settings: dict[str, int]) -> bytes:
+    """Write every device setting at once (``func 0x06``), byte for byte as LDS' ``settingCommand``.
+
+    The device takes the whole set, so change one value by reading them all, changing it and writing
+    them back. ``safe`` is never written, as in LDS. A ``z_dir`` of 2 goes out as 0, as in LDS.
+    Verified on an LP5 (firmware 8.0.0): toggling ``free`` changed ``free`` and nothing else.
+    """
+    values = [settings.get(name, 0) if name else 0 for name in WRITE_SETTING_FIELDS]
+    z_dir = WRITE_SETTING_FIELDS.index("z_dir")
+    if values[z_dir] == 2:
+        values[z_dir] = 0
+    return build_frame(Func.SETTINGS, [(1, 1)] + [(value, 1) for value in values])
+
+
 def parse_file_status(buf: bytes) -> int:
     """``rev`` byte of a file acknowledgement; 1 means OK."""
     if len(buf) < 6:
