@@ -765,6 +765,46 @@ def test_ctrl_c_closes_the_window_like_quit(app, window):
         signal.signal(signal.SIGINT, previous)
 
 
+def test_the_layer_panel_offers_the_lp5_lasers_and_frequency_only_for_infrared(window):
+    from pyrograph.devices import LP2, LP5
+
+    panel = window.layers
+    form = panel._form
+    assert not form.isRowVisible(panel.laser), "no machine, no laser choice"
+
+    window._machine_opened(LP5)
+    assert form.isRowVisible(panel.laser)
+    assert not form.isRowVisible(panel.frequency), "the blue laser takes no frequency"
+
+    panel.laser.setCurrentIndex(panel.laser.findData(1064))
+    assert form.isRowVisible(panel.frequency)
+    assert window.document.layers[0].params.laser_nm == 1064
+    panel.frequency.setValue(42)
+    panel.frequency.editingFinished.emit()
+    assert window.document.layers[0].params.frequency_khz == 42
+
+    window._machine_opened(LP2)
+    assert not form.isRowVisible(panel.laser)
+    assert window.document.layers[0].params.laser_nm == 1064, "an LP2 must not rewrite the layer"
+
+
+def test_resolution_presets_jump_to_the_machines_steps(window):
+    from pyrograph.devices import LP5
+
+    window._machine_opened(LP5)
+    buttons = {button.text(): button for button, _dpi in window.layers._presets}
+    assert list(buttons) == ["1K", "2K", "4K", "8K"]
+
+    buttons["2K"].click()
+    assert window.document.layers[0].params.dpi == 508.0
+    assert buttons["2K"].isChecked() and not buttons["1K"].isChecked()
+
+    window.layers.dpi.setValue(300)  # free values stay possible; no preset lights up
+    assert not any(button.isChecked() for button in buttons.values())
+    window.undo()
+    assert window.document.layers[0].params.dpi == 254.0
+
+
 def test_the_best_area_outline_is_only_drawn_not_hovered(window):
     """Its tooltip used to show over the whole inside of the area, i.e. most of an LP5's bed."""
     from pyrograph.devices import LP5

@@ -160,3 +160,63 @@ def test_an_lp5_engraves_at_4k_with_its_own_resolution_code(png_bytes):
     header = device.driver.transport.uploads[0][:64]
     assert header[9] == 1  # px for 4K
     assert any(frame[3] == Func.PRINT for frame in device.driver.transport.commands)
+
+
+def _print_start(device):
+    from laserpecker.protocol import Func
+
+    frames = [frame for frame in device.driver.transport.commands if frame[3] == Func.PRINT]
+    assert frames, "no print start was sent"
+    # Data starts at byte 4: ltype is data[13], frequency data[18] (docs/protocol.md §3.2).
+    return frames[-1][4 + 13], frames[-1][4 + 18]
+
+
+def _lp5_job(png_bytes, **params):
+    document = Document(
+        width_mm=160.0,
+        height_mm=160.0,
+        layers=[
+            Layer(
+                params=LaserParams(dpi=254.0, **params),
+                objects=[ImageObject(data=png_bytes, width_mm=5.0, height_mm=5.0)],
+            )
+        ],
+    )
+    return build_raster_job(document, 0)
+
+
+def test_the_infrared_laser_goes_out_with_its_frequency(png_bytes):
+    device = LaserPeckerDevice(LaserPecker(_reporting_version(800)))
+    device.run(_lp5_job(png_bytes, laser_nm=1064, frequency_khz=40))
+    assert _print_start(device) == (1, 40)
+
+
+def test_the_blue_laser_goes_out_with_lds_default_frequency(png_bytes):
+    """LDS leaves frequency unset for the 450 nm laser, and its print start then sends 60."""
+    device = LaserPeckerDevice(LaserPecker(_reporting_version(800)))
+    device.run(_lp5_job(png_bytes, laser_nm=450, frequency_khz=40))
+    assert _print_start(device) == (0, 60)
+
+
+def test_a_laser_or_frequency_the_machine_lacks_is_refused_before_uploading(png_bytes):
+    device = LaserPeckerDevice(LaserPecker(_reporting_version(800)))
+    with pytest.raises(ValueError, match="532 nm"):
+        device.run(_lp5_job(png_bytes, laser_nm=532))
+    with pytest.raises(ValueError, match="26–60 kHz"):
+        device.run(_lp5_job(png_bytes, laser_nm=1064, frequency_khz=70))
+    assert device.driver.transport.uploads == [], "nothing may reach the machine"
+
+
+def test_a_one_laser_machine_fires_its_laser_whatever_the_layer_says(device, job):
+    from dataclasses import replace
+
+    device.run(replace(job, params=replace(job.params, laser_nm=1064)))
+    assert _print_start(device) == (0, 60)
+
+
+def test_the_lp5_profile_offers_both_lasers_and_named_resolutions():
+    assert [laser.wavelength_nm for laser in LP5.lasers] == [450, 1064]
+    assert LP5.laser(1064).frequency_khz == (26, 60)
+    assert LP5.laser(450).frequency_khz is None
+    assert [name for name, _dpi in LP5.dpi_presets] == ["1K", "2K", "4K", "8K"]
+    assert LP2.lasers == (), "nothing to choose on a one-laser machine"

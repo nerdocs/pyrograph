@@ -20,7 +20,7 @@ from laserpecker.transport import MockTransport, TransportError
 
 from ..document import Rect
 from ..job import RasterJob
-from .base import DeviceProfile, DeviceState, DeviceStatus
+from .base import DeviceProfile, DeviceState, DeviceStatus, LaserOption
 
 
 def profile_for_model(model: models.Model) -> DeviceProfile:
@@ -31,6 +31,14 @@ def profile_for_model(model: models.Model) -> DeviceProfile:
         width_mm=model.area_mm[0],
         height_mm=model.area_mm[1],
         dpi_steps=tuple(sorted(model.dpi_px)),
+        dpi_presets=tuple((model.dpi_names[dpi], dpi) for dpi in sorted(model.dpi_names)),
+        # Only offered where there is a choice: a one-laser machine has nothing to pick.
+        lasers=tuple(
+            LaserOption(laser.wavelength_nm, f"{laser.wavelength_nm} nm", laser.frequency_khz)
+            for laser in model.lasers
+        )
+        if len(model.lasers) > 1
+        else (),
         best_area=Rect(*best) if best else None,
         raster=True,
         paths=False,  # the line/fill command (0x40) is not decoded yet
@@ -114,6 +122,7 @@ class LaserPeckerDevice:
                 f"{self.profile.name} cannot engrave at {job.dpi} dpi; "
                 f"use one of {', '.join(str(d) for d in self.profile.dpi_steps)}"
             )
+        ltype, frequency = self._laser_settings(job.params.laser_nm, job.params.frequency_khz)
         file_id = self.driver.upload_raster(
             job.raster, job.x_mm, job.y_mm, job.dpi, px, name, progress
         )
@@ -126,8 +135,30 @@ class LaserPeckerDevice:
                 ny=job.y_px,
                 times=job.params.passes,
                 speed=job.params.speed_mm_s,
+                ltype=ltype,
+                frequency=frequency,
             )
         )
+
+    def _laser_settings(self, laser_nm: int, frequency_khz: int) -> tuple[int, int]:
+        """The print start's laser type and frequency bytes for a layer, the way LDS fills them in.
+
+        Checked before anything is uploaded: a job must not start on a laser the layer did not ask for.
+        A one-laser machine fires its only laser whatever the layer says — an LP2 document drawn before
+        lasers could be chosen keeps working. A machine with a choice refuses a wavelength it lacks.
+        """
+        laser = self.model.laser(laser_nm)
+        if laser is None:
+            if len(self.model.lasers) > 1:
+                have = ", ".join(f"{source.wavelength_nm} nm" for source in self.model.lasers)
+                raise ValueError(f"{self.profile.name} has no {laser_nm} nm laser; it has {have}")
+            laser = self.model.lasers[0]
+        if laser.frequency_khz is None:
+            return laser.type, models.DEFAULT_FREQUENCY_KHZ
+        low, high = laser.frequency_khz
+        if not low <= frequency_khz <= high:
+            raise ValueError(f"the {laser.wavelength_nm} nm laser takes {low}–{high} kHz, not {frequency_khz}")
+        return laser.type, frequency_khz
 
     def pause(self) -> None:
         self.driver.pause(True)

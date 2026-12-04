@@ -271,6 +271,7 @@ class MainWindow(QMainWindow):
         """
         self._machine = profile
         self.canvas.set_best_area(profile.best_area)
+        self.layers.set_machine(profile)
         size = (profile.width_mm, profile.height_mm)
         if (self.document.width_mm, self.document.height_mm) != size:
             self.apply(SetWorkArea(*size))

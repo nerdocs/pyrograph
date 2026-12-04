@@ -50,6 +50,16 @@ class DeviceStatus:
 
 
 @dataclass(frozen=True)
+class LaserOption:
+    """One laser a machine can fire, as the layer panel offers it."""
+
+    wavelength_nm: int
+    label: str
+    frequency_khz: tuple[int, int] | None = None
+    """Range of pulse frequencies it takes, or ``None`` if it takes none."""
+
+
+@dataclass(frozen=True)
 class DeviceProfile:
     """What a machine is and what it can do. The GUI reads this instead of hard-coding device knowledge."""
 
@@ -58,6 +68,12 @@ class DeviceProfile:
     height_mm: float
     dpi_steps: tuple[float, ...]
     max_power: int = 100
+    dpi_presets: tuple[tuple[str, float], ...] = ()
+    """Named resolutions, in the device maker's terms: ``(("1K", 254.0), ("2K", 508.0), …)``."""
+
+    lasers: tuple[LaserOption, ...] = ()
+    """The lasers a layer can pick from. Empty where there is no choice to make."""
+
     best_area: Rect | None = None
     """The part of the work area where the machine does its best work, if it is smaller than the whole.
 
@@ -83,6 +99,9 @@ class DeviceProfile:
     when the job is over, and polling :meth:`LaserDevice.status` afterwards would just find an idle
     machine — so the caller must not wait for one.
     """
+
+    def laser(self, wavelength_nm: int) -> LaserOption | None:
+        return next((laser for laser in self.lasers if laser.wavelength_nm == wavelength_nm), None)
 
     def nearest_dpi(self, dpi: float) -> float:
         """The supported resolution closest to ``dpi`` — a layer may ask for anything.

@@ -16,11 +16,18 @@ from dataclasses import dataclass, field
 
 @dataclass(frozen=True)
 class LaserSource:
-    """One laser in the head. ``type`` is the ``ltype`` byte of print start."""
+    """One laser in the head. ``type`` is the ``ltype`` byte of print start.
+
+    LDS' engrave dialog offers exactly ``{0: "450nm", 1: "1064nm"}`` and sends the choice as ``ltype``.
+    (A source comment in LDS has it the other way round; the dialog is what runs.)
+    """
 
     type: int
     wavelength_nm: int
     watts: float
+    frequency_khz: tuple[int, int] | None = None
+    """Range of the pulse frequency this laser takes, or ``None`` if it takes none. LDS shows the field
+    only for the 1064 nm laser, 26–60 kHz, starting at 26."""
 
 
 @dataclass(frozen=True)
@@ -35,16 +42,25 @@ class Model:
     dpi_px: dict[float, int]
     """Resolution in DPI → the ``px`` byte of the raster header and preview."""
 
+    dpi_names: dict[float, str] = field(default_factory=dict)
+    """What LDS calls each resolution: "1K", "2K", …"""
+
     best_area_mm: tuple[float, float] | None = None
     """Where the laser does its best work, centred in :attr:`area_mm` (LDS ``bestWidthPhys`` ×
     ``bestHeightPhys``). ``None`` where the whole area is equally good."""
 
     lasers: tuple[LaserSource, ...] = field(default_factory=tuple)
-    has_frequency: bool = False
-    """Print start's ``frequency`` byte (26–60 kHz) means something on this model."""
 
     packed_versions: tuple[tuple[int, int], ...] = ()
     """``SW_Version`` ranges that accept 1-bit packed rasters (LDS ``supportDitheringRange``)."""
+
+    @property
+    def has_frequency(self) -> bool:
+        """Some laser on this model takes a pulse frequency (LDS ``hasFrequency``)."""
+        return any(laser.frequency_khz for laser in self.lasers)
+
+    def laser(self, wavelength_nm: int) -> LaserSource | None:
+        return next((laser for laser in self.lasers if laser.wavelength_nm == wavelength_nm), None)
 
     def matches(self, sw_version: int) -> bool:
         return any(lo <= sw_version <= hi for lo, hi in self.versions)
@@ -62,6 +78,7 @@ LP2 = Model(
     versions=((300, 399), (3000, 3099), (3500, 3599), (3700, 3799)),
     area_mm=(100.0, 100.0),
     dpi_px={254.0: 4, 338.66666: 3, 508.0: 2},
+    dpi_names={254.0: "1K", 338.66666: "1.3K", 508.0: "2K"},
     lasers=(LaserSource(0, 450, 5),),
     packed_versions=((315, 349), (359, 369), (374, 399)),
 )
@@ -73,9 +90,12 @@ LP5 = Model(
     best_area_mm=(120.0, 160.0),
     # 4K and 8K share px 1 in LDS; the header's DPI field tells them apart.
     dpi_px={254.0: 4, 508.0: 2, 846.66666: 1, 1270.0: 1},
-    lasers=(LaserSource(0, 450, 20), LaserSource(1, 1064, 20)),
-    has_frequency=True,
+    dpi_names={254.0: "1K", 508.0: "2K", 846.66666: "4K", 1270.0: "8K"},
+    lasers=(LaserSource(0, 450, 20), LaserSource(1, 1064, 20, frequency_khz=(26, 60))),
 )
+
+#: What print start's frequency byte carries when the laser takes none — LDS' default.
+DEFAULT_FREQUENCY_KHZ = 60
 
 MODELS = (LP2, LP5)
 
