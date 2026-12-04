@@ -748,6 +748,23 @@ def test_a_new_document_takes_the_connected_machines_size(window, monkeypatch):
     assert (window.document.width_mm, window.document.height_mm) == (160.0, 160.0)
 
 
+def test_ctrl_c_closes_the_window_like_quit(app, window):
+    """SIGINT used to surface as KeyboardInterrupt tracebacks from inside Qt slots, leaving the window up."""
+    import signal
+
+    from pyrograph.gui.interrupt import close_on_interrupt
+
+    previous = signal.getsignal(signal.SIGINT)
+    try:
+        close_on_interrupt(window)
+        window.show()
+        assert _pump(app, window.isVisible)
+        signal.raise_signal(signal.SIGINT)
+        assert _pump(app, lambda: not window.isVisible()), "Ctrl+C left the window open"
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
 def test_the_best_area_outline_is_only_drawn_not_hovered(window):
     """Its tooltip used to show over the whole inside of the area, i.e. most of an LP5's bed."""
     from pyrograph.devices import LP5
