@@ -6,27 +6,61 @@ the work-mode numbers. Above this module a laser is a laser.
 
 from __future__ import annotations
 
-from laserpecker.device import LP2_AREA, LP2_DPI, LaserPecker
-from laserpecker.protocol import WorkMode, print_start
+from laserpecker import models
+from laserpecker.device import LaserPecker
+from laserpecker.protocol import (
+    ProtocolError,
+    Query,
+    WorkMode,
+    parse_version,
+    print_start,
+    query,
+)
 from laserpecker.transport import MockTransport, TransportError
 
 from ..document import Rect
 from ..job import RasterJob
 from .base import DeviceProfile, DeviceState, DeviceStatus
 
-LP2 = DeviceProfile(
-    name="LaserPecker 2",
-    width_mm=LP2_AREA[0],
-    height_mm=LP2_AREA[1],
-    dpi_steps=tuple(sorted(LP2_DPI.values())),
-    raster=True,
-    paths=False,  # the line/fill command (0x40) is not decoded yet
-    rotary=True,
-    autofocus=True,
-)
 
-#: The device's resolution selector, keyed by DPI — the inverse of the driver's ``LP2_DPI``.
-_PX_FOR_DPI = {dpi: px for px, dpi in LP2_DPI.items()}
+def profile_for_model(model: models.Model) -> DeviceProfile:
+    """The application's view of a LaserPecker model: its work area, resolutions and capabilities."""
+    best = model.best_area_rect()
+    return DeviceProfile(
+        name=model.name,
+        width_mm=model.area_mm[0],
+        height_mm=model.area_mm[1],
+        dpi_steps=tuple(sorted(model.dpi_px)),
+        best_area=Rect(*best) if best else None,
+        raster=True,
+        paths=False,  # the line/fill command (0x40) is not decoded yet
+        rotary=True,
+        autofocus=True,
+    )
+
+
+LP2 = profile_for_model(models.LP2)
+LP5 = profile_for_model(models.LP5)
+
+#: How long to wait for the version reply when working out the model. Short, because a silent port
+#: must not hold up opening the connection; the status poll reports it offline right after.
+DETECT_TIMEOUT_S = 1.5
+
+
+def detect_model(driver: LaserPecker) -> tuple[models.Model, int | None]:
+    """Ask the device for its firmware version and look the model up.
+
+    Returns the model and the version it reported. A device that does not answer, or reports a version
+    no model claims, gets the LP2 — the one the protocol was verified on — and the caller can tell from the
+    version (``None``, or one :func:`~laserpecker.models.model_for_version` does not know) why.
+    """
+    try:
+        reply = driver.request(query(Query.VERSION), timeout=DETECT_TIMEOUT_S)
+        version = parse_version(reply).sw_version
+    except (TransportError, ProtocolError):
+        return models.LP2, None
+    return models.model_for_version(version) or models.LP2, version
+
 
 _STATE = {
     WorkMode.IDLE: DeviceState.IDLE,
@@ -39,9 +73,16 @@ _STATE = {
 class LaserPeckerDevice:
     """Adapts the ``laserpecker`` driver to :class:`~pyrograph.devices.base.LaserDevice`."""
 
-    def __init__(self, driver: LaserPecker | None = None, profile: DeviceProfile = LP2) -> None:
+    def __init__(self, driver: LaserPecker | None = None, model: models.Model | None = None) -> None:
+        """Wrap ``driver``. Without ``model``, the device is asked for its firmware version and the model
+        follows from that — the work area and resolutions differ between models, and guessing wrong
+        shifts every position on the bed."""
         self.driver = driver or LaserPecker()
-        self.profile = profile
+        self.sw_version: int | None = None
+        if model is None:
+            model, self.sw_version = detect_model(self.driver)
+        self.model = model
+        self.profile = profile_for_model(model)
 
     @classmethod
     def mock(cls) -> "LaserPeckerDevice":
@@ -67,7 +108,7 @@ class LaserPeckerDevice:
 
     def run(self, job: RasterJob, name: str = "pyrograph", progress=None) -> None:
         """Upload the raster and start engraving. Returns once the device has taken the job."""
-        px = _PX_FOR_DPI.get(job.dpi)
+        px = self.model.dpi_px.get(job.dpi)
         if px is None:
             raise ValueError(
                 f"{self.profile.name} cannot engrave at {job.dpi} dpi; "

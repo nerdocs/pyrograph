@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..devices import DeviceState, DeviceStatus, GalvoAdapter, LaserDevice, LaserPeckerDevice
+from ..devices import DeviceProfile, DeviceState, DeviceStatus, GalvoAdapter, LaserDevice, LaserPeckerDevice
 from ..document import Document
 from ..job import build_raster_job, build_vector_job
 from .discovery import PortWatcher
@@ -75,7 +75,9 @@ _COLOUR = {
 class DeviceWorker(QObject):
     """The driver, one thread away from the GUI. Every slot here blocks and that is fine."""
 
-    opened = Signal(str)
+    opened = Signal(object)
+    """The connection is up; carries the machine's :class:`~pyrograph.devices.DeviceProfile`."""
+
     closed = Signal()
     status = Signal(object)
     progress = Signal(str, int)
@@ -117,9 +119,27 @@ class DeviceWorker(QObject):
         except Exception as error:  # a driver mishap must not take the window down with it
             self.failed.emit(str(error))
             return
-        self.opened.emit(self.device.profile.name)
+        self._warn_if_guessed(self.device)
+        self.opened.emit(self.device.profile)
         self._poll()
         self._timer.start()
+
+    def _warn_if_guessed(self, device: LaserDevice) -> None:
+        """Say so when a LaserPecker's model was assumed rather than recognised.
+
+        The work area follows the model, and a wrong one shifts every position on the bed — that must not
+        happen silently.
+        """
+        if not isinstance(device, LaserPeckerDevice) or device.model.matches(device.sw_version or -1):
+            return
+        if device.sw_version is None:
+            reason = "it did not report a firmware version"
+        else:
+            reason = f"firmware {device.sw_version} is not one PyroGraph knows"
+        self.warned.emit(
+            f"Could not tell which LaserPecker this is ({reason}); using the {device.profile.name} work "
+            f"area of {device.profile.width_mm:g} × {device.profile.height_mm:g} mm. Positions may be off."
+        )
 
     def _connect(self, machine: str, mode: str, address: str) -> LaserDevice:
         """Open the machine the user picked, over the link they picked.
@@ -329,6 +349,10 @@ class DevicePanel(QWidget):
 
     ready_changed = Signal(bool)
     """Whether a job may be started right now — the window's Frame and Engrave actions follow it."""
+
+    machine_opened = Signal(object)
+    """A machine is connected; carries its :class:`~pyrograph.devices.DeviceProfile` so the window can
+    size the work area to it."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -604,7 +628,11 @@ class DevicePanel(QWidget):
 
     # ------------------------------------------------------------------ worker replies
 
-    def _opened(self, name: str) -> None:
+    def _opened(self, profile: DeviceProfile) -> None:
+        name = profile.name
+        # The list names machine families; once connected the model is known, so say which one. The
+        # combo is locked while connected, so the entry cannot be picked under its borrowed name.
+        self.machine.setItemText(self.machine.currentIndex(), name)
         self._connected = True
         self.connect_button.setText("Disconnect")
         self.connect_button.setEnabled(True)
@@ -613,8 +641,11 @@ class DevicePanel(QWidget):
         self.address.setEnabled(False)
         self.state_text.setText(f"{name}: connected")
         self._update_buttons()
+        self.machine_opened.emit(profile)
 
     def _closed(self) -> None:
+        for index in range(self.machine.count()):
+            self.machine.setItemText(index, _MACHINES[self.machine.itemData(index)][0])
         self._connected = False
         self._framing = False
         self.connect_button.setText("Connect")

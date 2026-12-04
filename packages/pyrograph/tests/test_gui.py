@@ -720,3 +720,64 @@ def test_zero_spacing_reads_as_outline_only(window):
     """A spacing of nothing is not a spacing — the box says what it means instead of showing 0.00 mm."""
     window.layers.hatch.setValue(0.0)
     assert window.layers.hatch.text() == "outline only"
+
+
+def test_connecting_an_lp5_sizes_the_bed_to_it(window):
+    """Framing an LP5 on a 100 mm bed traced 30 mm off: positions are the machine's own millimetres."""
+    from pyrograph.devices import LP2, LP5
+
+    before = [obj.bounds() for obj in window.document.objects()]
+    window._machine_opened(LP5)
+    assert (window.document.width_mm, window.document.height_mm) == (160.0, 160.0)
+    assert [obj.bounds() for obj in window.document.objects()] == before, "objects must not move"
+    assert window.canvas._best_area == LP5.best_area
+    window.undo()
+    assert (window.document.width_mm, window.document.height_mm) == (100.0, 100.0)
+
+    window._machine_opened(LP2)  # already 100 × 100: no edit, nothing to undo
+    assert not window.undo_stack.can_undo
+    assert window.canvas._best_area is None
+
+
+def test_a_new_document_takes_the_connected_machines_size(window, monkeypatch):
+    from pyrograph.devices import LP5
+
+    window._machine_opened(LP5)
+    monkeypatch.setattr(window, "_confirm_discard", lambda: True)
+    window.new_file()
+    assert (window.document.width_mm, window.document.height_mm) == (160.0, 160.0)
+
+
+def test_the_best_area_outline_is_only_drawn_not_hovered(window):
+    """Its tooltip used to show over the whole inside of the area, i.e. most of an LP5's bed."""
+    from pyrograph.devices import LP5
+
+    window._machine_opened(LP5)
+    outlines = [
+        item
+        for item in window.canvas.scene().items()
+        if hasattr(item, "pen") and item.pen().style() == Qt.PenStyle.DashLine
+    ]
+    assert outlines, "the best area is not drawn"
+    for item in outlines:
+        assert not item.toolTip()
+        assert item.acceptedMouseButtons() == Qt.MouseButton.NoButton
+
+
+def test_the_machine_list_names_the_connected_model(app, monkeypatch, window):
+    from laserpecker.device import LaserPecker
+    from laserpecker.transport import MockTransport
+
+    from pyrograph.devices import LaserPeckerDevice
+
+    class Lp5(MockTransport):
+        VERSION_REPLY = bytes.fromhex("aabb0b00032001321e86000300fd")  # firmware 800
+
+    monkeypatch.setattr(LaserPeckerDevice, "mock", classmethod(lambda cls: cls(LaserPecker(Lp5()))))
+    panel = window.device
+    assert panel.machine.currentText() == "LaserPecker"
+    panel.open_requested.emit("laserpecker", "mock", "")
+    assert _pump(app, lambda: panel.machine.currentText() == "LaserPecker 5"), panel.machine.currentText()
+    panel.close_requested.emit()
+    assert _pump(app, lambda: not panel._connected)
+    assert panel.machine.currentText() == "LaserPecker", "the family name comes back on disconnect"

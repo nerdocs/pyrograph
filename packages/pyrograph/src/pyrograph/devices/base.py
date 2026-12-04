@@ -58,6 +58,13 @@ class DeviceProfile:
     height_mm: float
     dpi_steps: tuple[float, ...]
     max_power: int = 100
+    best_area: Rect | None = None
+    """The part of the work area where the machine does its best work, if it is smaller than the whole.
+
+    The LP5 takes coordinates across 160 × 160 mm but only its central 120 × 160 mm is in its sweet spot.
+    The work area has to be the full coordinate space, or every position lands shifted; this rectangle lets
+    the editor show where the good part is."""
+
     raster: bool = True
     """The device runs bitmaps."""
 
