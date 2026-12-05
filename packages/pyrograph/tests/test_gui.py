@@ -27,6 +27,7 @@ from pyrograph.document import (  # noqa: E402
     PathObject,
     Point,
     Rect,
+    Transform,
 )
 from pyrograph.gui import arrange  # noqa: E402
 from pyrograph.gui.device import DevicePanel  # noqa: E402
@@ -174,7 +175,7 @@ def test_dragging_an_object_moves_it_and_undoes_as_one_step(drawing):
     before = drawing.document.layers[0].objects[0].bounds()
 
     drawing.canvas.set_tool(SelectTool())
-    _drag(drawing.canvas, (30, 30), (50, 30))
+    _drag(drawing.canvas, (20, 30), (40, 30))  # an empty rectangle is picked by its edge
     after = drawing.document.layers[0].objects[0].bounds()
     assert after.x == pytest.approx(before.x + 20.0, abs=0.5)
     assert after.y == pytest.approx(before.y, abs=0.5)
@@ -183,7 +184,7 @@ def test_dragging_an_object_moves_it_and_undoes_as_one_step(drawing):
     assert drawing.document.layers[0].objects[0].bounds().x == pytest.approx(before.x)
 
 
-def test_a_handle_scales_the_selection_and_its_stroke(drawing):
+def test_a_handle_scales_the_selection_but_not_its_stroke(drawing):
     drawing.canvas.set_tool(ShapeTool("rect", "Rectangle"))
     _drag(drawing.canvas, (20, 20), (40, 40))
     obj = drawing.document.layers[0].objects[0]
@@ -194,7 +195,7 @@ def test_a_handle_scales_the_selection_and_its_stroke(drawing):
     box = drawing.canvas.selection_bounds()
     _drag(drawing.canvas, (box.right, box.bottom), (box.right + 20, box.bottom + 20))
     assert obj.bounds().width == pytest.approx(40.0, abs=1.0)
-    assert obj.stroke_width_mm == pytest.approx(0.8, abs=0.05)
+    assert obj.stroke_width_mm == pytest.approx(0.4)
 
 
 def test_dragging_the_background_selects_what_it_covers(drawing):
@@ -1113,3 +1114,58 @@ def test_objects_are_drawn_in_their_layers_colour(window):
     window.layers.pick_colour("#2f9e44")
     path_item = next(i for i in window.canvas.scene().items() if i.data(0) and hasattr(i, "pen"))
     assert path_item.pen().color().name() == "#2f9e44"
+
+
+# ---------------------------------------------------------------------- picking and drawing
+
+
+def _two_layers(drawing):
+    """A small filled square on the first layer, under an empty rectangle around it on a second."""
+    from pyrograph.document import AddLayer
+
+    small = PathObject(name="small", path=Path.rect(40, 40, 10, 10), fill=True)
+    frame = PathObject(name="frame", path=Path.rect(20, 20, 50, 50))
+    drawing.apply(AddObject(0, small))
+    drawing.apply(AddLayer(Layer(name="top")))
+    drawing.apply(AddObject(1, frame))
+    drawing.canvas.set_tool(SelectTool())
+    return small, frame
+
+
+def _click(view, at_mm):
+    _drag(view, at_mm, at_mm)
+
+
+def test_an_empty_shape_does_not_hide_what_is_beneath_it(drawing):
+    small, frame = _two_layers(drawing)
+    _click(drawing.canvas, (45, 45))
+    assert drawing.canvas.selection == [small.id]
+    _click(drawing.canvas, (20, 35))  # on the frame's left edge
+    assert drawing.canvas.selection == [frame.id]
+    _click(drawing.canvas, (30, 30))  # inside the selected frame, on nothing: it stays selected
+    assert drawing.canvas.selection == [frame.id]
+    _click(drawing.canvas, (90, 90))  # the bare bed
+    assert drawing.canvas.selection == []
+
+
+def test_a_selection_is_dragged_from_anywhere_inside_its_box(drawing):
+    _small, frame = _two_layers(drawing)
+    drawing.canvas.set_selection([frame.id])
+    _drag(drawing.canvas, (30, 30), (35, 30))
+    assert frame.bounds().x == pytest.approx(25.0, abs=0.5)
+
+
+def test_a_fill_is_drawn_see_through(drawing):
+    small, _frame = _two_layers(drawing)
+    item = drawing.canvas._items[small.id]
+    assert 0 < item.brush().color().alpha() < 255
+
+
+def test_dragging_a_handle_does_not_thicken_the_line_on_screen(drawing):
+    _small, frame = _two_layers(drawing)
+    drawing.canvas.set_selection([frame.id])
+    drawing.canvas.begin_preview()
+    drawing.canvas.preview(Transform.scale(3.0))
+    item = drawing.canvas._items[frame.id]
+    assert item.transform().isIdentity()  # the path is redrawn, so the pen keeps its width
+    assert item.path().boundingRect().width() == pytest.approx(150.0)

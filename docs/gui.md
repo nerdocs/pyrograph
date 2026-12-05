@@ -73,11 +73,12 @@ of them ends up forgotten.
 Adding a tool is a class in `gui/tools.py` and one line in `build_tools()` — the canvas has no branch per
 tool. A tool only receives millimetres and asks the canvas for a preview, a ghost outline or an edit.
 
-## Scaling scales the stroke
+## Scaling leaves the stroke alone
 
-A `TransformObject` multiplies the object's own `stroke_width_mm` by the transform's scale factor. Without
-that, enlarging a motif turns a solid outline into a hairline: the geometry grows, the ink does not.
-Objects that leave their width to the layer keep leaving it to the layer.
+Resizing a shape, with the handles or the properties panel, changes its geometry and nothing else. The
+stroke width is how wide the laser burns the outline, a setting like power, so it stays what it was set
+to. Design Space behaves the same way (fabric's `strokeUniform`). The drag preview redraws the path rather
+than stretching the item, so the line does not appear to thicken while the handle is held either.
 
 ## Snapping
 

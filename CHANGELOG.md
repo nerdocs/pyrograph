@@ -5,6 +5,10 @@
 - Layer management: add, delete, reorder, rename and recolour layers in the layer panel, all undoable. The
   list is the job, burned top to bottom; a new layer copies the selected layer's settings. Each layer has a
   colour the canvas draws its objects in (saved in `project.json`; the SVG stays black).
+- Resizing a shape no longer changes its stroke width, with the handles or the properties panel, matching
+  Design Space; the drag preview no longer thickens the line on screen either.
+- An unfilled shape is picked by its outline (within a few pixels), so it no longer hides what lies under
+  it; a selection can be dragged from anywhere inside its box. Filled areas are drawn see-through.
 
 ## 0.2.0 — 2026-12-06
 

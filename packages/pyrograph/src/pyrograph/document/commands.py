@@ -126,24 +126,22 @@ class RemoveObject(Command):
 class TransformObject(Command):
     """Move, scale, rotate or mirror an object by applying ``transform`` on top of its own.
 
-    The stroke width scales with the geometry. Without that, enlarging a motif turns a solid outline into a
-    hairline — the geometry grows, the ink does not.
+    The stroke width stays as it is. It is how wide the laser burns the line, a setting rather than part
+    of the shape, so resizing a shape does not change it. Design Space does the same (fabric's
+    ``strokeUniform``). Changing it is :class:`SetObjectFields`' job.
     """
 
     object_id: str
     transform: Transform
-    _previous: tuple[Transform, float | None] | None = field(default=None, init=False)
+    _previous: Transform | None = field(default=None, init=False)
 
     def do(self, document: Document) -> None:
         obj = document.object(self.object_id)
-        self._previous = (obj.transform, obj.stroke_width_mm)
+        self._previous = obj.transform
         obj.transform = obj.transform.then(self.transform)
-        if obj.stroke_width_mm is not None:
-            obj.stroke_width_mm *= self.transform.scale_factor
 
     def undo(self, document: Document) -> None:
-        obj = document.object(self.object_id)
-        obj.transform, obj.stroke_width_mm = self._previous
+        document.object(self.object_id).transform = self._previous
 
 
 @dataclass

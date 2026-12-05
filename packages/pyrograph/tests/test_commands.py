@@ -74,14 +74,14 @@ def test_remove_puts_the_object_back_where_it_was(sample_objects):
     assert document.layers[0].objects[0].id == "opath"
 
 
-def test_transform_scales_the_stroke_with_the_geometry(sample_objects):
+def test_transform_scales_the_geometry_but_not_the_stroke(sample_objects):
     document = Document(layers=[Layer(objects=list(sample_objects))])
     document.object("opath").stroke_width_mm = 0.4
     stack = UndoStack(document)
 
     stack.execute(TransformObject("opath", Transform.scale(2.0)))
     assert document.object("opath").bounds().width == 20.0
-    assert document.object("opath").stroke_width_mm == 0.8
+    assert document.object("opath").stroke_width_mm == 0.4  # the burn width is a setting, not geometry
 
     stack.undo()
     assert document.object("opath").bounds().width == 10.0

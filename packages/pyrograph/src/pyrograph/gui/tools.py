@@ -77,6 +77,14 @@ class SelectTool(Tool):
             return
 
         object_id = canvas.object_at(event.position())
+        if object_id is None and canvas.in_selection(point):
+            # Inside the selection's box but on nothing in particular — the middle of an empty rectangle.
+            # Grabbing it there moves it, as it does in other editors.
+            self._mode = "move"
+            self._start = point
+            self._bounds = canvas.selection_bounds()
+            canvas.begin_preview()
+            return
         if object_id is None:
             # Shift means "and this too", the same as it does for a click — the release has to honour it
             # as well, or the band replaces the selection it was told to extend.

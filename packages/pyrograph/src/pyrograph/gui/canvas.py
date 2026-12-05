@@ -15,9 +15,19 @@ document has, and it keeps the canvas free of any state that could drift away fr
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPainterPath, QPen, QPixmap, QTransform
-from PySide6.QtWidgets import QGraphicsItem, QGraphicsScene, QGraphicsView
+from PySide6.QtCore import QRect, QRectF, Qt, Signal
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPainterPathStroker,
+    QPen,
+    QPixmap,
+    QTransform,
+)
+from PySide6.QtWidgets import QGraphicsItem, QGraphicsPathItem, QGraphicsScene, QGraphicsView
 
 from ..document import (
     AddObject,
@@ -42,6 +52,13 @@ HANDLE_PX = 8
 
 SNAP_PX = 6
 """How close the pointer has to come to a snap candidate, in screen pixels."""
+
+HIT_PX = 4
+"""How close the pointer has to come to an unfilled shape's outline to pick it, in screen pixels."""
+
+FILL_ALPHA = 110
+"""How opaque a filled area is drawn, out of 255: enough to read as filled, little enough to show what is
+underneath, on this layer or another."""
 
 _BED = QColor("#ffffff")
 _BED_EDGE = QColor("#606060")
@@ -113,6 +130,7 @@ class CanvasView(QGraphicsView):
         self._items: dict[str, object] = {}
         self._bounds: dict[str, Rect] = {}
         self._locked: set[str] = set()
+        self._hollow: set[str] = set()
         self._overlay: list = []
         self._ghost = None
         self._band = None
@@ -154,7 +172,7 @@ class CanvasView(QGraphicsView):
         scene = self.scene()
         scene.clear()
         self._items, self._bounds, self._overlay, self._ghost, self._band = {}, {}, [], None, None
-        self._locked = set()
+        self._locked, self._hollow = set(), set()
         if self._document is None:
             return
         self._draw_bed()
@@ -252,7 +270,13 @@ class CanvasView(QGraphicsView):
                 pen = QPen(ink, width)
                 pen.setCapStyle(Qt.PenCapStyle.RoundCap)  # as the rasteriser strokes it
                 pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-            brush = QBrush(ink) if obj.fill else QBrush(Qt.BrushStyle.NoBrush)
+            if obj.fill:
+                translucent = QColor(ink)
+                translucent.setAlpha(FILL_ALPHA)
+                brush = QBrush(translucent)
+            else:
+                brush = QBrush(Qt.BrushStyle.NoBrush)
+                self._hollow.add(obj.id)
             item = self.scene().addPath(path, pen, brush)
         item.setData(0, obj.id)
         self._items[obj.id] = item
@@ -307,11 +331,38 @@ class CanvasView(QGraphicsView):
 
     def object_at(self, position) -> str | None:
         """The topmost object under the pointer. A locked one is not there as far as the mouse cares —
-        otherwise it would swallow the click and block the band select that was meant to go around it."""
-        for item in self.items(position.toPoint()):
-            if item.data(0) and item.data(0) not in self._locked:
-                return item.data(0)
+        otherwise it would swallow the click and block the band select that was meant to go around it.
+
+        An unfilled shape is only its outline, picked within :data:`HIT_PX` of it. Qt counts the inside of
+        a closed path as part of the item even without a brush, which made an empty rectangle a lid over
+        everything drawn beneath it. The tolerance is what makes a 0.1 mm line clickable at all.
+        """
+        centre = position.toPoint()
+        near = QRect(centre.x() - HIT_PX, centre.y() - HIT_PX, 2 * HIT_PX + 1, 2 * HIT_PX + 1)
+        scene_point = self.mapToScene(centre)
+        tolerance = HIT_PX / max(self.transform().m11(), 1e-6)
+        for item in self.items(near):
+            object_id = item.data(0)
+            if not object_id or object_id in self._locked:
+                continue
+            if object_id in self._hollow:
+                if not self._on_outline(item, scene_point, tolerance):
+                    continue
+            elif not item.contains(item.mapFromScene(scene_point)):
+                continue
+            return object_id
         return None
+
+    @staticmethod
+    def _on_outline(item, point, tolerance: float) -> bool:
+        stroker = QPainterPathStroker()
+        stroker.setWidth(item.pen().widthF() + 2 * tolerance)
+        return stroker.createStroke(item.path()).contains(item.mapFromScene(point))
+
+    def in_selection(self, point: Point) -> bool:
+        """Whether ``point`` lies inside the selection's bounding box — where a drag moves it."""
+        box = self.selection_bounds()
+        return box is not None and box.x <= point.x <= box.right and box.y <= point.y <= box.bottom
 
     def handle_at(self, position) -> int | None:
         for item in self.items(position.toPoint()):
@@ -372,13 +423,24 @@ class CanvasView(QGraphicsView):
 
     def begin_preview(self) -> None:
         """Remember where the selected items sit, so a drag can show the result before committing."""
-        self._preview_base = {i: self._items[i].transform() for i in self.selection if i in self._items}
+        # A path is previewed by redrawing it, not by transforming the item: a transformed item scales its
+        # pen too, and the outline would seem to thicken while a handle is dragged. Bitmaps have no pen.
+        self._preview_base = {}
+        for object_id in self.selection:
+            item = self._items.get(object_id)
+            if item is None:
+                continue
+            is_path = isinstance(item, QGraphicsPathItem) and item.transform().isIdentity()
+            self._preview_base[object_id] = QPainterPath(item.path()) if is_path else item.transform()
         self._preview_bounds = self.selection_bounds()
 
     def preview(self, transform: DocTransform) -> None:
         matrix = _qt_transform(transform)
         for object_id, base in self._preview_base.items():
-            self._items[object_id].setTransform(base * matrix)
+            if isinstance(base, QPainterPath):
+                self._items[object_id].setPath(matrix.map(base))
+            else:
+                self._items[object_id].setTransform(base * matrix)
         if self._preview_bounds is not None:
             for item in self._overlay:
                 self.scene().removeItem(item)
