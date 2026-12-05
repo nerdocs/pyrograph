@@ -141,6 +141,9 @@ class CanvasView(QGraphicsView):
         """The machine's whole coordinate space. Set with :meth:`set_bed`."""
         self._best_area: Rect | None = None
 
+        self._pan_from = None
+        """Where a middle-button pan last was, in view pixels, while one is under way."""
+
         self.selection: list[str] = []
         self.target_layer = 0
         self.grid_mm = 10.0
@@ -518,7 +521,20 @@ class CanvasView(QGraphicsView):
         scene = self.mapToScene(position.toPoint())
         return Point(scene.x(), scene.y())
 
+    def _pan_by(self, position) -> None:
+        delta = position - self._pan_from
+        self._pan_from = position
+        self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - round(delta.x()))
+        self.verticalScrollBar().setValue(self.verticalScrollBar().value() - round(delta.y()))
+
     def mousePressEvent(self, event) -> None:
+        if event.button() is Qt.MouseButton.MiddleButton:
+            # Middle drag pans in every tool, without disturbing it: a half-drawn polyline keeps its points.
+            self._pan_from = event.position()
+            self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+            return
+        if self._pan_from is not None:
+            return
         if self.tool.name == "pan":
             super().mousePressEvent(event)
             return
@@ -528,12 +544,19 @@ class CanvasView(QGraphicsView):
     def mouseMoveEvent(self, event) -> None:
         point = self._mm(event.position())
         self.cursor_moved.emit(point)
+        if self._pan_from is not None:
+            self._pan_by(event.position())
+            return
         if self.tool.name == "pan":
             super().mouseMoveEvent(event)
             return
         self.tool.move(self, point, event)
 
     def mouseReleaseEvent(self, event) -> None:
+        if event.button() is Qt.MouseButton.MiddleButton and self._pan_from is not None:
+            self._pan_from = None
+            self.viewport().unsetCursor()  # back to the tool's, which the view carries
+            return
         if self.tool.name == "pan":
             super().mouseReleaseEvent(event)
             return
@@ -557,7 +580,7 @@ class CanvasView(QGraphicsView):
             super().keyPressEvent(event)
 
     def wheelEvent(self, event) -> None:
-        """Zoom on the wheel; panning is the pan tool's or the scrollbars' job."""
+        """Zoom on the wheel; panning is a middle drag, the pan tool's or the scrollbars' job."""
         factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
         scale = self.transform().m11() * factor
         if 0.05 < scale < 200:

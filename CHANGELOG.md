@@ -21,6 +21,8 @@
   other font synthetically; a Slant field leans it. Glyph overlaps are merged (skia-pathops), so variable
   fonts and heavy weights no longer burn holes where a glyph's pieces overlap. New dependencies:
   `uharfbuzz`, `skia-pathops`.
+- A middle-button drag pans the canvas in every tool. Each tool has a key: V select, H pan, L line,
+  R rectangle, E ellipse, P polyline, G polygon, T text, Q QR code, B barcode (shown in the tooltips).
 
 ## 0.2.0 — 2026-12-06
 

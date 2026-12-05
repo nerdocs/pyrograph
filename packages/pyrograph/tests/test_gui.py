@@ -1323,3 +1323,72 @@ def test_the_weight_slider_sets_and_resets_a_texts_weight(app, window, font_path
     assert panel.weight_reset.isEnabled()
     panel.weight_reset.click()
     assert text.weight is None
+
+
+# ---------------------------------------------------------------------- navigation and shortcuts
+
+
+def _press(view, kind, at, button):
+    position = QPointF(*at)
+    return QMouseEvent(kind, position, view.viewport().mapToGlobal(position.toPoint()), button, button,
+                       Qt.KeyboardModifier.NoModifier)
+
+
+def _middle_drag(view, start, end):
+    view.mousePressEvent(_press(view, QEvent.Type.MouseButtonPress, start, Qt.MouseButton.MiddleButton))
+    view.mouseMoveEvent(_press(view, QEvent.Type.MouseMove, end, Qt.MouseButton.MiddleButton))
+    view.mouseReleaseEvent(_press(view, QEvent.Type.MouseButtonRelease, end, Qt.MouseButton.MiddleButton))
+
+
+def test_a_middle_drag_pans_in_any_tool_without_disturbing_it(app, drawing):
+    from pyrograph.gui.tools import PolylineTool
+
+    view = drawing.canvas
+    view.scale(8, 8)  # zoomed in, so there is somewhere to scroll to
+    app.processEvents()
+    tool = PolylineTool(close=False)
+    view.set_tool(tool)
+    _drag(view, (20, 20), (20, 20))  # the first point of a polyline
+    before = (view.horizontalScrollBar().value(), view.verticalScrollBar().value())
+
+    _middle_drag(view, (300, 300), (200, 250))
+    after = (view.horizontalScrollBar().value(), view.verticalScrollBar().value())
+    assert after == (before[0] + 100, before[1] + 50)
+    assert len(tool._points) == 1  # the polyline is still being drawn, untouched by the pan
+    assert not drawing.document.layers[0].objects
+
+
+def test_each_tool_has_a_key_and_says_so(drawing):
+    from PySide6.QtTest import QTest
+
+    actions = {name: action for action, name in drawing._tool_actions}
+    keys = [action.shortcut().toString() for action in actions.values()]
+    assert all(keys) and len(set(keys)) == len(keys)  # every tool has one, and no two share it
+    assert "(R)" in actions["rect"].toolTip()
+
+    drawing.canvas.setFocus()
+    QTest.keyClick(drawing.canvas, Qt.Key.Key_R)
+    assert drawing.canvas.tool.name == "rect" and actions["rect"].isChecked()
+    QTest.keyClick(drawing.canvas, Qt.Key.Key_V)
+    assert drawing.canvas.tool.name == "select"
+
+
+def test_typing_in_a_field_does_not_switch_tools(app, drawing, font_path):
+    from PySide6.QtTest import QTest
+
+    from pyrograph.document import TextObject
+
+    text = TextObject(name="t", text="Hi", font_path=font_path)
+    drawing.apply(AddObject(0, text))
+    drawing.canvas.set_selection([text.id])
+    field = drawing.properties.text
+    field.setFocus()
+    field.selectAll()
+    QTest.keyClicks(field, "rEv")
+    assert field.text() == "rEv"
+    assert drawing.canvas.tool.name == "select"
+
+    box = drawing.properties.size  # a number box takes no letters, but must not pass them on either
+    box.setFocus()
+    QTest.keyClicks(box, "rl")
+    assert drawing.canvas.tool.name == "select"

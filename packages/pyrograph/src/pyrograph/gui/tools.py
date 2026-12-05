@@ -22,6 +22,8 @@ class Tool:
 
     name = ""
     label = ""
+    shortcut = ""
+    """The key that picks this tool, set by :func:`build_tools`."""
     cursor = Qt.CursorShape.CrossCursor
 
     def activate(self, canvas) -> None: ...
@@ -263,9 +265,25 @@ class PlaceTool(Tool):
         canvas.place_requested.emit(self.name, canvas.snap_point(point))
 
 
+SHORTCUTS = {
+    "select": "V",
+    "pan": "H",
+    "line": "L",
+    "rect": "R",
+    "ellipse": "E",
+    "polyline": "P",
+    "polygon": "G",
+    "text": "T",
+    "qr": "Q",
+    "barcode": "B",
+}
+"""One key per tool. Select is V and pan is H (hand), as in Illustrator, Figma and most editors that
+followed them; the rest are the tool's initial, polyGon excepted, since P is the polyline's."""
+
+
 def build_tools() -> list[Tool]:
     """Every tool, in the order the palette shows them."""
-    return [
+    tools = [
         SelectTool(),
         PanTool(),
         ShapeTool("line", "Line"),
@@ -277,3 +295,6 @@ def build_tools() -> list[Tool]:
         PlaceTool("qr", "QR code"),
         PlaceTool("barcode", "Barcode"),
     ]
+    for tool in tools:
+        tool.shortcut = SHORTCUTS.get(tool.name, "")
+    return tools

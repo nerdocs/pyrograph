@@ -54,14 +54,21 @@ about; on release, one `CommandGroup` describes the whole thing. Moving three ob
 
 ## Tools
 
-| Tool | What it does |
-| --- | --- |
-| Select | Click to select, Shift-click to add, drag to move, a handle to scale, the background to band-select |
-| Pan | Drag the view |
-| Line, Rectangle, Ellipse | Drag out the shape |
-| Polyline, Polygon | Click point after point; double-click or Enter finishes, Escape discards |
-| Text | Click, then choose the content, family and height |
-| QR code, Barcode | Click, then enter the content and size |
+| Tool | Key | What it does |
+| --- | --- | --- |
+| Select | V | Click to select, Shift-click to add, drag to move, a handle to scale, the background to band-select |
+| Pan | H | Drag the view |
+| Line, Rectangle, Ellipse | L, R, E | Drag out the shape |
+| Polyline, Polygon | P, G | Click point after point; double-click or Enter finishes, Escape discards |
+| Text | T | Click, then choose the content, family and height |
+| QR code, Barcode | Q, B | Click, then enter the content and size |
+
+The keys are V and H for select and pan, as in Illustrator, Figma and the editors that followed them, and
+the tool's initial for the rest (polyGon, since P is taken). They are plain letters, so they only act when
+no text field has the keyboard: typing "r" into the text box types an r.
+
+A middle-button drag pans the view in every tool and leaves the tool alone, so a half-drawn polyline keeps
+its points. The wheel zooms.
 
 With "Lock proportions" ticked in the properties panel (the default), the scale handles keep the
 selection's proportions, edge handles included; Shift while dragging a handle does the opposite for that

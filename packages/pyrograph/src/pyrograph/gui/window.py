@@ -218,7 +218,9 @@ class MainWindow(QMainWindow):
         self._tool_actions: list[tuple[QAction, str]] = []
         for tool in build_tools():
             action = QAction(tool.label, self, checkable=True)
-            action.setToolTip(tool.label)
+            action.setToolTip(f"{tool.label} ({tool.shortcut})" if tool.shortcut else tool.label)
+            if tool.shortcut:
+                action.setShortcut(QKeySequence(tool.shortcut))
             action.triggered.connect(lambda _=False, t=tool: self.canvas.set_tool(t))
             action.setChecked(tool.name == self.canvas.tool.name)
             group.addAction(action)
