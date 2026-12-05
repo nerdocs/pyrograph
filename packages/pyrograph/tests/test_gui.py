@@ -6,6 +6,7 @@ undo stack, and a job reaches the device — here the mock one — and comes bac
 """
 
 import os
+import sys
 import time
 
 import pytest
@@ -1503,3 +1504,23 @@ def test_combining_from_the_menu_replaces_the_selection_with_one_shape(window):
     assert len(shapes) == 1 and window.canvas.selection == [shapes[0].id]
     window.undo()
     assert rect.id in [obj.id for obj in window.document.objects()]
+
+
+def test_shift_clicking_away_the_last_selected_shape_starts_no_drag(drawing):
+    """Shift-click on the only selected shape deselects it; dragging on from there has nothing to move.
+    It used to go into move mode anyway and fail on every mouse move until the button came up."""
+    rect = PathObject(path=Path.rect(20, 20, 30, 20), fill=True)
+    drawing.apply(AddObject(0, rect))
+    drawing.canvas.set_tool(SelectTool())
+    drawing.canvas.set_selection([rect.id])
+    before = rect.bounds()
+
+    errors: list[BaseException] = []
+    hook, sys.excepthook = sys.excepthook, lambda kind, value, trace: errors.append(value)
+    try:
+        _drag(drawing.canvas, (30, 30), (40, 35), Qt.KeyboardModifier.ShiftModifier)
+    finally:
+        sys.excepthook = hook
+    assert not errors, errors
+    assert drawing.canvas.selection == []
+    assert rect.bounds() == before

@@ -102,6 +102,10 @@ class SelectTool(Tool):
             canvas.toggle_selection(object_id)
         elif object_id not in canvas.selection:
             canvas.set_selection([object_id])
+        if not canvas.selection:
+            # Shift-click took the last selected shape away: nothing is left to drag.
+            self._mode = ""
+            return
         self._mode = "move"
         self._start = point
         self._bounds = canvas.selection_bounds()
