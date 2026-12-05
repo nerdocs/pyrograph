@@ -1305,3 +1305,21 @@ def test_unticking_the_lock_frees_the_handles(drawing):
     assert not drawing.canvas.lock_proportions
     box = _drag_handle_of_a_wide_rect(drawing, (60, 40), (80, 50))  # bottom-right corner
     assert (box.width, box.height) == pytest.approx((60.0, 30.0), abs=0.5)
+
+
+def test_the_weight_slider_sets_and_resets_a_texts_weight(app, window, font_path):
+    from pyrograph.document import TextObject, font_weights
+
+    text = TextObject(name="t", text="Hi", font_path=font_path, size_mm=10.0)
+    window.apply(AddObject(0, text))
+    window.canvas.set_selection([text.id])
+    panel = window.properties
+    assert panel.weight.value() == font_weights(font_path).own  # shows the file's own weight
+    assert not panel.weight_reset.isEnabled()
+
+    target = 300 if font_weights(font_path).own > 500 else 700
+    panel.weight_slider.setValue(target)
+    assert _pump(app, lambda: text.weight == target, timeout=3.0)  # applied once the slider rests
+    assert panel.weight_reset.isEnabled()
+    panel.weight_reset.click()
+    assert text.weight is None

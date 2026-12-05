@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QSlider,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -44,6 +45,7 @@ from ..document import (
     TextObject,
     Transform,
     TransformObject,
+    font_weights,
 )
 from . import fonts
 
@@ -138,10 +140,35 @@ class PropertiesPanel(QWidget):
         self.spacing = _spin(-50.0, 50.0, decimals=2, step=0.1)
         self.spacing.setToolTip("Extra room between neighbouring letters; negative pulls them together")
 
+        # Weight: a slider for feel, a number for exactness, and a way back to the file as it is.
+        self.weight = _spin(100.0, 900.0, suffix="", decimals=0, step=10.0)
+        self.weight_slider = QSlider(Qt.Orientation.Horizontal, minimum=100, maximum=900, singleStep=10, pageStep=100)
+        self.weight_slider.valueChanged.connect(lambda value: self.weight.setValue(value))
+        self.weight.valueChanged.connect(self._sync_weight_slider)
+        self.weight_slider.sliderReleased.connect(lambda: self._apply_text_field(self.weight, "weight"))
+        self.weight_reset = QToolButton(text="↺", autoRaise=True)
+        self.weight_reset.setToolTip("Back to the font file's own weight")
+        self.weight_reset.clicked.connect(self._reset_weight)
+        weight = QHBoxLayout()
+        weight.setContentsMargins(0, 0, 0, 0)
+        weight.addWidget(self.weight_slider, 1)
+        weight.addWidget(self.weight)
+        weight.addWidget(self.weight_reset)
+        weight_row = QWidget()
+        weight_row.setLayout(weight)
+        self.weight_kind = QLabel()
+        self.weight_kind.setEnabled(False)  # a hint, drawn greyed out
+        self.weight_kind.setWordWrap(True)
+        self.slant = _spin(-30.0, 30.0, suffix="°", decimals=0, step=1.0)
+        self.slant.setToolTip("Lean the letters synthetically; positive leans right. For a family without an italic.")
+
         text_form = QFormLayout()
         text_form.addRow("Text", self.text)
         text_form.addRow("Font", self.family)
         text_form.addRow("Style", style_row)
+        text_form.addRow("Weight", weight_row)
+        text_form.addRow("", self.weight_kind)
+        text_form.addRow("Slant", self.slant)
         text_form.addRow("Height", self.size)
         text_form.addRow("Letter spacing", self.spacing)
         self._text_box = QGroupBox("Text")
@@ -155,6 +182,8 @@ class PropertiesPanel(QWidget):
             self.outline: self._apply_outline,
             self.size: lambda: self._apply_text_field(self.size, "size_mm"),
             self.spacing: lambda: self._apply_text_field(self.spacing, "letter_spacing_mm"),
+            self.weight: lambda: self._apply_text_field(self.weight, "weight"),
+            self.slant: lambda: self._apply_text_field(self.slant, "slant_deg"),
         }
         for box, apply in self._appliers.items():
             box.valueChanged.connect(lambda _value, b=box: self._touch(b))
@@ -250,6 +279,8 @@ class PropertiesPanel(QWidget):
         self.text.setText(text.text)
         self._put(self.size, text.size_mm)
         self._put(self.spacing, text.letter_spacing_mm)
+        self._put(self.slant, text.slant_deg)
+        self._show_weight(text)
         face = fonts.face_of(text.font_path)
         if face is None:
             # A file from another machine, or a cut other than the four basic ones: shown, not offered.
@@ -270,6 +301,40 @@ class PropertiesPanel(QWidget):
         self.italic.setEnabled((bold, not italic) in cuts)
         for button, name, on in ((self.bold, "bold", bold), (self.italic, "italic", italic)):
             button.setToolTip("" if button.isEnabled() else f"{family} has no {'regular' if on else name} cut installed")
+
+    def _show_weight(self, text: TextObject) -> None:
+        """The weight range the font really has, or the synthetic one, and what dragging will do."""
+        try:
+            weights = font_weights(text.font_path)
+        except Exception:  # a file that has gone missing; the canvas already says so
+            for widget in (self.weight, self.weight_slider, self.weight_reset):
+                widget.setEnabled(False)
+            self.weight_kind.setText("")
+            return
+        low, high = weights.axis or (100.0, 900.0)
+        for widget in (self.weight, self.weight_slider):
+            widget.setEnabled(True)
+        self.weight.setRange(low, high)
+        self.weight_slider.blockSignals(True)
+        self.weight_slider.setRange(int(low), int(high))
+        self.weight_slider.blockSignals(False)
+        self._put(self.weight, text.weight if text.weight is not None else weights.own)
+        self._sync_weight_slider(self.weight.value())
+        self.weight_reset.setEnabled(text.weight is not None)
+        if weights.axis is not None:
+            self.weight_kind.setText(f"Variable font: real weights {low:g}–{high:g}")
+        else:
+            self.weight_kind.setText(f"Synthetic: outlines grown or thinned from the file's {weights.own:g}")
+
+    def _sync_weight_slider(self, value: float) -> None:
+        self.weight_slider.blockSignals(True)
+        self.weight_slider.setValue(round(value))
+        self.weight_slider.blockSignals(False)
+
+    def _reset_weight(self) -> None:
+        text = self._single_text()
+        if text is not None and text.weight is not None:
+            self._emit([SetObjectFields(text.id, {"weight": None})])
 
     # ------------------------------------------------------------------ editing
 

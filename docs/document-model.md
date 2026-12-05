@@ -45,7 +45,18 @@ true extrema of a cubic Bézier rather than the hull of its control points, so a
 larger than it is.
 
 `TextObject` needs a font *file* — there is no lookup by family name, because that requires a font database
-and belongs to the GUI. Outlines come from `fontTools`; kerning is not applied, only advance widths.
+and belongs to the GUI. HarfBuzz (`uharfbuzz`) shapes and draws it, so kerning, ligatures and scripts
+that need shaping come out as the font intends.
+
+A text has a weight on the 100–900 scale. A variable font is drawn at that point of its own weight axis,
+the designer's real weight; any other font is emboldened or thinned synthetically by HarfBuzz, calibrated
+so 700 on a regular file matches a real bold's stems. A synthetic slant stands in for a missing italic.
+
+The glyphs are then merged into clean outlines with Skia's path operations (`skia-pathops`). Fonts are
+drawn to be filled non-zero and often overlap pieces of a glyph, variable fonts nearly always; the
+document fills even-odd everywhere, which would burn every overlap as a hole. After the merge both rules
+agree, so the rasteriser, the hatching and the SVG all see solid letters, and touching letters become one
+shape.
 
 ## The `.pyg` container
 

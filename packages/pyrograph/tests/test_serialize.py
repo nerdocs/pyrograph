@@ -169,3 +169,12 @@ def test_round_trip_keeps_layer_colours_and_letter_spacing(tmp_path, font_path):
     loaded = load_pyg(tmp_path / "c.pyg").document
     assert [layer.colour for layer in loaded.layers] == ["#101010", "#2f9e44"]
     assert loaded.object("otext").letter_spacing_mm == 1.5
+
+
+def test_round_trip_keeps_text_weight_and_slant(tmp_path, font_path):
+    heavy = TextObject(id="oheavy", text="Hi", font_path=font_path, weight=650.0, slant_deg=-8.0)
+    plain = TextObject(id="oplain", text="Hi", font_path=font_path)
+    save_pyg(Document(layers=[Layer(objects=[heavy, plain])]), tmp_path / "w.pyg")
+    loaded = load_pyg(tmp_path / "w.pyg").document
+    assert (loaded.object("oheavy").weight, loaded.object("oheavy").slant_deg) == (650.0, -8.0)
+    assert (loaded.object("oplain").weight, loaded.object("oplain").slant_deg) == (None, 0.0)

@@ -125,6 +125,10 @@ def _object_json(obj: DocumentObject) -> dict:
         entry.update(type="text", text=obj.text, font=obj.font_path, size_mm=obj.size_mm)
         if obj.letter_spacing_mm:
             entry["letter_spacing_mm"] = obj.letter_spacing_mm
+        if obj.weight is not None:
+            entry["weight"] = obj.weight
+        if obj.slant_deg:
+            entry["slant_deg"] = obj.slant_deg
     elif isinstance(obj, PathObject):
         entry["type"] = "path"
     else:
@@ -186,6 +190,8 @@ def _read_object(entry: dict, element: ET.Element, archive: zipfile.ZipFile) -> 
             font_path=entry["font"],
             size_mm=entry["size_mm"],
             letter_spacing_mm=entry.get("letter_spacing_mm", 0.0),
+            weight=entry.get("weight"),
+            slant_deg=entry.get("slant_deg", 0.0),
         )
     if kind == "path":
         return PathObject(**common, path=Path.from_svg_d(element.get("d", "")))

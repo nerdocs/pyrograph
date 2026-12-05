@@ -23,7 +23,7 @@ from .commands import (
 from .document import Document
 from .geometry import Close, CubicTo, LineTo, MoveTo, Path, Point, Rect, Transform
 from .layer import LAYER_COLOURS, LaserParams, Layer
-from .objects import DocumentObject, ImageObject, PathObject, TextObject, new_id
+from .objects import DocumentObject, FontWeights, ImageObject, PathObject, TextObject, font_weights, new_id
 from .serialize import PygLoad, load_pyg, save_pyg
 from .svg import SvgImport, SvgImportError, import_svg
 
@@ -37,6 +37,7 @@ __all__ = [
     "CubicTo",
     "Document",
     "DocumentObject",
+    "FontWeights",
     "ImageObject",
     "LaserParams",
     "Layer",
@@ -61,6 +62,7 @@ __all__ = [
     "Transform",
     "TransformObject",
     "UndoStack",
+    "font_weights",
     "import_svg",
     "load_pyg",
     "new_id",

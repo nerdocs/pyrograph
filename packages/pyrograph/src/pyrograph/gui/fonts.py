@@ -1,6 +1,6 @@
 """Finding the file behind a font family.
 
-:class:`~pyrograph.document.TextObject` converts text to outlines with fontTools and therefore needs a font
+:class:`~pyrograph.document.TextObject` converts text to outlines with HarfBuzz and therefore needs a font
 *file*. Qt only ever hands out family names — neither ``QFontDatabase`` nor ``QRawFont`` exposes a path —
 so the mapping is built here: scan the platform's font directories once and read each file's family name.
 

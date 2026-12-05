@@ -112,7 +112,7 @@ a barcode — and on a workpiece that margin is simply unburnt material.
 
 ## Text needs a file, Qt has none
 
-`TextObject` converts text to outlines with fontTools and therefore needs a font *file*. Neither
+`TextObject` converts text to outlines with HarfBuzz and therefore needs a font *file*. Neither
 `QFontDatabase` nor `QRawFont` exposes a path, so `gui/fonts.py` scans the platform's font directories once
 and reads each file's family name. The scan is lazy and cached — about a second, and nothing at all until
 the text tool is used. Alias families ("Sans Serif") are resolved through Qt's own matching first.

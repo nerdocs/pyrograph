@@ -16,6 +16,11 @@
   the arrow buttons work without Enter, and a burst of clicks is one undo step.
 - "Lock proportions" (properties panel, on by default) also governs the canvas scale handles, edge handles
   included; Shift while dragging a handle does the opposite for that drag.
+- Text is shaped and drawn by HarfBuzz: kerning and ligatures now apply, so kerned pairs sit closer than
+  before. A Weight slider (100–900) draws a variable font at its real weight and emboldens or thins any
+  other font synthetically; a Slant field leans it. Glyph overlaps are merged (skia-pathops), so variable
+  fonts and heavy weights no longer burn holes where a glyph's pieces overlap. New dependencies:
+  `uharfbuzz`, `skia-pathops`.
 
 ## 0.2.0 — 2026-12-06
 
