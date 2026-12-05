@@ -439,7 +439,7 @@ class LayerPanel(QWidget):
     def _mode_text(self, layer) -> str:
         machine = self._machine
         if machine is not None and not machine.paths:
-            return "Raster: this machine only engraves bitmaps"
+            return f"Raster: vector engraving is not supported on the {machine.name} yet"
         if machine is not None and not machine.raster:
             return "Vector: outlines traced, fills hatched (this machine has no raster mode)"
         if layer.params.force_raster:
@@ -453,6 +453,17 @@ class LayerPanel(QWidget):
         width for a bitmap, fill spacing and angle for traced outlines."""
         raster = self.is_raster(layer)
         self.mode.setText(self._mode_text(layer))
+        if self._machine is not None and not self._machine.paths:
+            self.mode.setToolTip(
+                f"PyroGraph cannot send vector jobs to the {self._machine.name} yet: its vector formats "
+                "are not decoded, so every layer is burnt as a bitmap. Shapes and text still engrave, "
+                "rasterised at the layer's resolution."
+            )
+        else:
+            self.mode.setToolTip(
+                "Vector: outlines are traced and fills hatched. Raster: the layer is burnt as a bitmap, "
+                "dot by dot. A layer holding an image is always raster."
+            )
         both = self._machine is None or (self._machine.paths and self._machine.raster)
         self._form.setRowVisible(self.force_raster, both)
         self._form.setRowVisible(self._resolution, raster)

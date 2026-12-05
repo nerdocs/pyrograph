@@ -1429,7 +1429,8 @@ def test_a_raster_only_machine_hides_the_switch(window):
 
     window.layers.set_machine(LP2)
     assert not window.layers._form.isRowVisible(window.layers.force_raster)
-    assert window.layers.mode.text().startswith("Raster: this machine")
+    assert window.layers.mode.text() == "Raster: vector engraving is not supported on the LaserPecker 2 yet"
+    assert "cannot send vector jobs to the LaserPecker 2 yet" in window.layers.mode.toolTip()
 
 
 # ---------------------------------------------------------------------- laser alignment
