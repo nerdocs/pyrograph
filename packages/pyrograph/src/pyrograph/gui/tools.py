@@ -133,11 +133,14 @@ class SelectTool(Tool):
         corner = canvas.snap_point(point)
         sx = _factor(corner.x - self._anchor.x, self._start.x - self._anchor.x)
         sy = _factor(corner.y - self._anchor.y, self._start.y - self._anchor.y)
-        if self._handle in (1, 5):  # a top or bottom edge scales height only
-            sx = 1.0
-        if self._handle in (3, 7):
-            sy = 1.0
-        if event.modifiers() & Qt.KeyboardModifier.ShiftModifier and self._handle in (0, 2, 4, 6):
+        # The canvas' lock decides whether proportions are kept; Shift does the opposite for one drag.
+        shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        locked = canvas.lock_proportions != shift
+        if self._handle in (1, 5):  # a top or bottom edge scales the height, and the width only when locked
+            sx = sy if locked else 1.0
+        elif self._handle in (3, 7):
+            sy = sx if locked else 1.0
+        elif locked:
             sx = sy = max(abs(sx), abs(sy))
         return (
             Transform.translate(-self._anchor.x, -self._anchor.y)

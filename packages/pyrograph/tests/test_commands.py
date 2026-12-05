@@ -148,3 +148,23 @@ def test_the_last_layer_cannot_be_removed():
     with pytest.raises(ValueError):
         UndoStack(document).execute(RemoveLayer(0))
     assert len(document.layers) == 1
+
+
+def test_object_fields_change_and_undo_but_placement_is_refused(sample_objects):
+    import pytest
+
+    from pyrograph.document import SetObjectFields
+
+    document = Document(layers=[Layer(objects=list(sample_objects))])
+    stack = UndoStack(document)
+    stack.execute(SetObjectFields("opath", {"fill": True, "stroke_width_mm": 0.3}))
+    assert document.object("opath").fill is True
+    assert document.object("opath").stroke_width_mm == 0.3
+    stack.undo()
+    assert document.object("opath").fill is False
+    assert document.object("opath").stroke_width_mm is None
+
+    with pytest.raises(AttributeError):
+        stack.execute(SetObjectFields("opath", {"filled": True}))  # a typo must not become a new field
+    with pytest.raises(ValueError):
+        stack.execute(SetObjectFields("opath", {"transform": Transform.translate(1, 0)}))

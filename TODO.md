@@ -88,7 +88,7 @@
   Fine while there is one setting each way, worth merging once there are more.
 - **A galvo cannot engrave a bitmap at all.** No dot-pattern output exists, so an image is skipped.
 - The LP2 still has no vector path — its line/fill command (`0x40`) is undecoded, so `paths=False` there.
-- `TextObject` needs a font file path; no lookup by family name, no kerning.
+- `TextObject` needs a font file path; no lookup by family name, no kerning. Letter spacing is applied.
 - Everything else: editor, spooler.
 
 ## GUI (`pyrograph-gui`)
@@ -112,8 +112,10 @@
   is only visible in the file.
 - A shape entirely under a **filled** one cannot be clicked; it has to be band-selected. A modifier-click
   that steps down through the stack would cover it (Alt is taken by most Linux window managers).
-- Objects cannot be moved between layers from the window, so `MoveObject` has no GUI at all.
-- No properties panel: an object's exact position and size can only be dragged, not typed in.
+- Properties: no rotation angle field, and the size fields act on the bounding box, so resizing a rotated
+  object along one axis shears it (the same as the scale handles do).
+- Bold/italic only switch between font files that exist. A variable font, which is one file for every
+  weight, offers no bold; neither does a family installed without one.
 - Frame runs at power 1, hard-coded, and always traces the whole document, never the selection.
 - No focus/Z control, no rotary UI, no device settings dialog — the declarative settings from
   `docs/architecture.md` are not built.

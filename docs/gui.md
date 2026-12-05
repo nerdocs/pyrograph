@@ -31,6 +31,7 @@ Qt Widgets (PySide6), started with `pyrograph-gui [file.pyg]`.
 | `gui/tools.py` | What a press and a drag mean — one class per mouse mode |
 | `gui/rulers.py` | Millimetre scales, and the widget that puts them around the canvas |
 | `gui/layers.py` | Layer stack (add, delete, reorder, rename, colour) and the laser parameters of the selected layer |
+| `gui/properties.py` | Exact position, size, layer, fill and outline of the selection; text content, font and spacing |
 | `gui/device.py` | Connecting, framing, engraving — on a worker thread |
 | `gui/arrange.py` | Align, distribute, mirror, rotate, array — each returns a command |
 | `gui/dialogs.py` | Text, QR code, barcode, array |
@@ -62,8 +63,10 @@ about; on release, one `CommandGroup` describes the whole thing. Moving three ob
 | Text | Click, then choose the content, family and height |
 | QR code, Barcode | Click, then enter the content and size |
 
-Shift while dragging a corner handle keeps the proportions. Shift while dragging out a rubber band extends
-the selection instead of replacing it, the same as Shift-clicking does.
+With "Lock proportions" ticked in the properties panel (the default), the scale handles keep the
+selection's proportions, edge handles included; Shift while dragging a handle does the opposite for that
+drag. Shift while dragging out a rubber band extends the selection instead of replacing it, the same as
+Shift-clicking does.
 
 A locked object is filtered out of the selection in one place, `CanvasView.set_selection`, and the mouse
 looks straight through it. Nothing that cannot be selected can be moved, scaled, aligned or deleted either,

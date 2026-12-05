@@ -146,6 +146,9 @@ class CanvasView(QGraphicsView):
         self.grid_mm = 10.0
         self.snap_to_grid = True
         self.snap_to_objects = True
+        self.lock_proportions = True
+        """Whether the scale handles keep the selection's proportions (Shift does the opposite while held).
+        Mirrors the properties panel's "Lock proportions", so a typed size and a dragged one agree."""
         self.tool: Tool = SelectTool()
         self.setCursor(self.tool.cursor)
 

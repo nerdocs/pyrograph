@@ -41,6 +41,7 @@ from . import arrange, dialogs, icons, settings
 from .canvas import CanvasView
 from .device import DevicePanel
 from .layers import LayerPanel
+from .properties import PropertiesPanel
 from .rulers import CanvasArea
 from .tools import build_tools
 
@@ -58,8 +59,10 @@ class MainWindow(QMainWindow):
         self.canvas = CanvasView()
         self.layers = LayerPanel()
         self.device = DevicePanel()
+        self.properties = PropertiesPanel()
         self.setCentralWidget(CanvasArea(self.canvas))
         self._dock("Layers", self.layers, Qt.DockWidgetArea.LeftDockWidgetArea)
+        self._dock("Properties", self.properties, Qt.DockWidgetArea.RightDockWidgetArea)
         self._dock("Device", self.device, Qt.DockWidgetArea.RightDockWidgetArea)
 
         self._clipboard: list = []
@@ -73,6 +76,9 @@ class MainWindow(QMainWindow):
         self.device.ready_changed.connect(self._device_ready)
         self.device.machine_opened.connect(self._machine_opened)
         self.canvas.edit_requested.connect(self.apply)
+        self.properties.edit_requested.connect(self.apply)
+        self.properties.lock_proportions.toggled.connect(lambda on: setattr(self.canvas, "lock_proportions", on))
+        self.canvas.lock_proportions = self.properties.lock_proportions.isChecked()
         self.canvas.selection_changed.connect(self._selection_changed)
         self.canvas.cursor_moved.connect(self._show_position)
         self.canvas.place_requested.connect(self._place)
@@ -252,6 +258,7 @@ class MainWindow(QMainWindow):
         self.path = path
         self.canvas.set_document(document)
         self.layers.set_document(document, self.undo_stack)
+        self.properties.set_document(document)
         self.device.set_document(document)
         self._refresh()
 
@@ -300,6 +307,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ selection and clipboard
 
     def _selection_changed(self) -> None:
+        self.properties.show_selection(self.canvas.selection)
         selected = bool(self.canvas.selection)
         for action in self._selection_actions:
             action.setEnabled(selected)

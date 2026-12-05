@@ -16,6 +16,7 @@ from .commands import (
     SetLayerFields,
     SetLayerParams,
     SetLayerVisible,
+    SetObjectFields,
     TransformObject,
     UndoStack,
 )
@@ -53,6 +54,7 @@ __all__ = [
     "SetLayerFields",
     "SetLayerParams",
     "SetLayerVisible",
+    "SetObjectFields",
     "SvgImport",
     "SvgImportError",
     "TextObject",

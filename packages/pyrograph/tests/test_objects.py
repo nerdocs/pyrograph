@@ -2,6 +2,8 @@
 
 import math
 
+import pytest
+
 from pyrograph.document import (
     Document,
     ImageObject,
@@ -64,3 +66,10 @@ def test_text_bounds_are_taken_from_the_glyph_outlines(font_path):
     # Twice the size means twice the outline.
     doubled = TextObject(text="Hy", font_path=font_path, size_mm=20.0).bounds()
     assert math.isclose(doubled.width, 2 * box.width, rel_tol=1e-9)
+
+
+def test_letter_spacing_widens_the_text_between_letters_only(font_path):
+    plain = TextObject(text="HHH", font_path=font_path, size_mm=10.0).bounds()
+    spaced = TextObject(text="HHH", font_path=font_path, size_mm=10.0, letter_spacing_mm=2.0).bounds()
+    assert spaced.x == pytest.approx(plain.x)  # the first letter stays where it was placed
+    assert spaced.width == pytest.approx(plain.width + 4.0)  # two gaps between three letters

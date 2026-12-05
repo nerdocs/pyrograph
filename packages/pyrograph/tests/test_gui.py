@@ -1116,6 +1116,97 @@ def test_objects_are_drawn_in_their_layers_colour(window):
     assert path_item.pen().color().name() == "#2f9e44"
 
 
+# ---------------------------------------------------------------------- properties
+
+
+def _select_rect(window):
+    rect = window.document.layers[0].objects[0]
+    window.canvas.set_selection([rect.id])
+    return rect
+
+
+def test_typing_a_size_makes_the_shape_exactly_that_big(window):
+    rect = _select_rect(window)  # 30 × 20 at (10, 10)
+    panel = window.properties
+    assert panel.width.value() == pytest.approx(30.0)
+
+    panel.lock_proportions.setChecked(False)
+    panel.width.setValue(5.0)
+    panel.width.editingFinished.emit()
+    panel.height.setValue(5.0)
+    panel.height.editingFinished.emit()
+    box = rect.bounds()
+    assert (box.x, box.y, box.width, box.height) == pytest.approx((10.0, 10.0, 5.0, 5.0))
+
+    window.undo()
+    window.undo()
+    assert rect.bounds().width == pytest.approx(30.0)
+
+
+def test_keeping_proportions_scales_both_sides(window):
+    rect = _select_rect(window)
+    window.properties.width.setValue(15.0)
+    window.properties.width.editingFinished.emit()
+    assert (rect.bounds().width, rect.bounds().height) == pytest.approx((15.0, 10.0))
+
+
+def test_typing_a_position_moves_the_selection(window):
+    rect = _select_rect(window)
+    window.properties.x.setValue(50.0)
+    window.properties.x.editingFinished.emit()
+    assert (rect.bounds().x, rect.bounds().y) == pytest.approx((50.0, 10.0))
+
+
+def test_an_untouched_field_writes_nothing(window):
+    _select_rect(window)
+    window.properties.width.editingFinished.emit()  # focus passing through
+    window.properties.outline.editingFinished.emit()
+    assert not window.undo_stack.can_undo
+
+
+def test_fill_and_outline_are_set_from_the_panel(window):
+    rect = _select_rect(window)
+    window.properties.fill.click()
+    assert rect.fill is True
+    window.properties.outline.setValue(0.3)
+    window.properties.outline.editingFinished.emit()
+    assert rect.stroke_width_mm == pytest.approx(0.3)
+    window.properties.outline.setValue(0.0)  # "auto": back to the layer's width
+    window.properties.outline.editingFinished.emit()
+    assert rect.stroke_width_mm is None
+
+
+def test_the_layer_box_moves_the_selection_to_another_layer(window):
+    window.layers.add_layer()
+    rect = _select_rect(window)
+    assert window.properties.layer.currentIndex() == 0
+    window.properties.layer.setCurrentIndex(1)
+    window.properties.layer.activated.emit(1)
+    assert window.document.find(rect.id)[0] == 1
+    assert window.canvas.selection == [rect.id]  # still selected after the move
+
+
+def test_text_properties_edit_the_text_object(window, font_path):
+    from pyrograph.document import TextObject
+
+    text = TextObject(name="t", text="Hi", font_path=font_path, size_mm=10.0)
+    window.apply(AddObject(0, text))
+    window.canvas.set_selection([text.id])
+    panel = window.properties
+    assert not panel._text_box.isHidden()
+
+    panel.text.setText("Hello")
+    panel.text.editingFinished.emit()
+    panel.size.setValue(5.0)
+    panel.size.editingFinished.emit()
+    panel.spacing.setValue(1.0)
+    panel.spacing.editingFinished.emit()
+    assert (text.text, text.size_mm, text.letter_spacing_mm) == ("Hello", 5.0, 1.0)
+
+    _select_rect(window)
+    assert panel._text_box.isHidden()  # a shape has no text settings
+
+
 # ---------------------------------------------------------------------- picking and drawing
 
 
@@ -1169,3 +1260,48 @@ def test_dragging_a_handle_does_not_thicken_the_line_on_screen(drawing):
     item = drawing.canvas._items[frame.id]
     assert item.transform().isIdentity()  # the path is redrawn, so the pen keeps its width
     assert item.path().boundingRect().width() == pytest.approx(150.0)
+
+
+def test_an_arrow_click_in_the_properties_applies_without_enter(app, window):
+    rect = _select_rect(window)
+    window.properties.lock_proportions.setChecked(False)
+    for _ in range(3):
+        window.properties.width.stepUp()  # three quick clicks
+    assert _pump(app, lambda: rect.bounds().width == pytest.approx(33.0), timeout=3.0)
+    window.undo()  # the burst was one edit
+    assert rect.bounds().width == pytest.approx(30.0)
+
+
+def test_an_arrow_click_in_the_layer_panel_applies_without_enter(app, window):
+    window.layers.power.stepUp()
+    window.layers.power.stepUp()
+    assert _pump(app, lambda: window.document.layers[0].params.power == 62, timeout=3.0)
+    window.undo()
+    assert window.document.layers[0].params.power == 60
+
+
+def _drag_handle_of_a_wide_rect(drawing, handle_at, to, modifiers=Qt.KeyboardModifier.NoModifier):
+    rect = PathObject(path=Path.rect(20, 20, 40, 20))
+    drawing.apply(AddObject(0, rect))
+    drawing.canvas.set_tool(SelectTool())
+    drawing.canvas.set_selection([rect.id])
+    _drag(drawing.canvas, handle_at, to, modifiers)
+    return rect.bounds()
+
+
+def test_locked_proportions_hold_for_an_edge_handle_too(drawing):
+    assert drawing.canvas.lock_proportions
+    box = _drag_handle_of_a_wide_rect(drawing, (60, 30), (80, 30))  # right edge, 40 → 60 mm wide
+    assert (box.width, box.height) == pytest.approx((60.0, 30.0), abs=0.5)
+
+
+def test_shift_frees_locked_proportions_for_one_drag(drawing):
+    box = _drag_handle_of_a_wide_rect(drawing, (60, 30), (80, 30), Qt.KeyboardModifier.ShiftModifier)
+    assert (box.width, box.height) == pytest.approx((60.0, 20.0), abs=0.5)
+
+
+def test_unticking_the_lock_frees_the_handles(drawing):
+    drawing.properties.lock_proportions.setChecked(False)
+    assert not drawing.canvas.lock_proportions
+    box = _drag_handle_of_a_wide_rect(drawing, (60, 40), (80, 50))  # bottom-right corner
+    assert (box.width, box.height) == pytest.approx((60.0, 30.0), abs=0.5)

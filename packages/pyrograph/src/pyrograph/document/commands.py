@@ -300,3 +300,24 @@ class SetLayerFields(Command):
 
     def undo(self, document: Document) -> None:
         _swap_fields(document.layers[self.layer_index], self._previous)
+
+
+@dataclass
+class SetObjectFields(Command):
+    """Change an object's own settings: fill, stroke width, or a text's content, font and spacing.
+
+    Placement is not among them. Moving and resizing go through :class:`TransformObject`, which also
+    keeps the stroke width in step with the size.
+    """
+
+    object_id: str
+    fields: dict
+    _previous: dict = field(default_factory=dict, init=False)
+
+    def do(self, document: Document) -> None:
+        if "transform" in self.fields:
+            raise ValueError("placement changes go through TransformObject")
+        self._previous = _swap_fields(document.object(self.object_id), self.fields)
+
+    def undo(self, document: Document) -> None:
+        _swap_fields(document.object(self.object_id), self._previous)

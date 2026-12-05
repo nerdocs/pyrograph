@@ -123,6 +123,8 @@ def _object_json(obj: DocumentObject) -> dict:
         entry["type"] = "image"
     elif isinstance(obj, TextObject):
         entry.update(type="text", text=obj.text, font=obj.font_path, size_mm=obj.size_mm)
+        if obj.letter_spacing_mm:
+            entry["letter_spacing_mm"] = obj.letter_spacing_mm
     elif isinstance(obj, PathObject):
         entry["type"] = "path"
     else:
@@ -179,7 +181,11 @@ def _read_object(entry: dict, element: ET.Element, archive: zipfile.ZipFile) -> 
     if kind == "text":
         # The SVG holds the outline for other tools; the editable source comes from the JSON.
         return TextObject(
-            **common, text=entry["text"], font_path=entry["font"], size_mm=entry["size_mm"]
+            **common,
+            text=entry["text"],
+            font_path=entry["font"],
+            size_mm=entry["size_mm"],
+            letter_spacing_mm=entry.get("letter_spacing_mm", 0.0),
         )
     if kind == "path":
         return PathObject(**common, path=Path.from_svg_d(element.get("d", "")))

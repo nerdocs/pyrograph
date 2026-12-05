@@ -111,6 +111,9 @@ class TextObject(DocumentObject):
     font_path: str = ""
     size_mm: float = 10.0
 
+    letter_spacing_mm: float = 0.0
+    """Extra room between neighbouring characters, on top of the font's own advance. Negative tightens."""
+
     fill: bool = True
     """Glyphs are areas, not outlines — engraving only their contour reads as a hollow font."""
 
@@ -155,10 +158,12 @@ class TextObject(DocumentObject):
 
         segments: list = []
         pen_x = 0.0
-        for char in self.text:
+        for index, char in enumerate(self.text):
             name = cmap.get(ord(char))
             if name is None:
                 continue
+            if index:
+                pen_x += self.letter_spacing_mm  # between characters only, so the text still starts at x = 0
             pen = _PathPen(glyph_set, pen_x)
             glyph_set[name].draw(pen)
             segments += pen.segments

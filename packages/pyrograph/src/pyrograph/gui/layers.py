@@ -4,8 +4,9 @@ Parameters sit on the layer, not on the object (see :mod:`pyrograph.document.lay
 where a document is told how it burns. Every edit goes through the undo stack; the panel itself never
 writes to the document.
 
-Edits are applied on ``editingFinished`` rather than on every keystroke, so typing "60" into a spin box
-leaves one undo step behind instead of two.
+A changed field applies itself once it has been still for a moment (:data:`SETTLE_MS`), so the arrow
+buttons work without pressing Enter, and typing "60" or clicking an arrow five times still leaves one undo
+step behind. Enter or leaving the field applies it at once.
 
 The layer list is also the job: engraving burns every visible layer in order, top of the list first, each
 as its own run on the machine. Reordering the list reorders the job.
@@ -15,7 +16,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QColorDialog,
@@ -50,6 +51,9 @@ from ..document import (
 )
 
 SWATCH_PX = 12
+
+SETTLE_MS = 500
+"""How long a field has to stay unchanged before its value is applied."""
 
 
 def _swatch(colour: str) -> QIcon:
@@ -127,7 +131,6 @@ class LayerPanel(QWidget):
         self.laser.currentIndexChanged.connect(self._laser_changed)
         self.frequency = QSpinBox(minimum=1, maximum=1000, suffix=" kHz")
         self.frequency.setToolTip("Pulse frequency of the laser")
-        self.frequency.editingFinished.connect(self._apply_params)
 
         self._machine: DeviceProfile | None = None
         self._presets: list[tuple[QToolButton, float]] = []
@@ -150,8 +153,11 @@ class LayerPanel(QWidget):
             self.hatch,
             self.hatch_angle,
         )
-        for field in self._fields:
+        self._settle = QTimer(self, singleShot=True, interval=SETTLE_MS)
+        self._settle.timeout.connect(self._apply_params)
+        for field in (*self._fields, self.frequency):
             field.editingFinished.connect(self._apply_params)
+            field.valueChanged.connect(self._field_changed)
 
         form = QFormLayout()
         self._form = form
@@ -387,7 +393,12 @@ class LayerPanel(QWidget):
         self._mark_preset(params.dpi)
         self._loading = False
 
+    def _field_changed(self, _value) -> None:
+        if not self._loading:
+            self._settle.start()  # restarts: applied once the field has been still for a moment
+
     def _apply_params(self) -> None:
+        self._settle.stop()
         if self._loading or self._document is None or self.current_index < 0:
             return
         current = self._document.layers[self.current_index].params

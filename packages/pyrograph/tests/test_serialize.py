@@ -162,8 +162,10 @@ def test_a_file_from_a_newer_version_still_opens(tmp_path):
     assert result.ignored == ["Layer: air_assist"]
 
 
-def test_round_trip_keeps_layer_colours(tmp_path):
-    document = Document(layers=[Layer(name="a"), Layer(name="b", colour="#2f9e44")])
+def test_round_trip_keeps_layer_colours_and_letter_spacing(tmp_path, font_path):
+    text = TextObject(id="otext", text="Hi", font_path=font_path, letter_spacing_mm=1.5)
+    document = Document(layers=[Layer(name="a", objects=[text]), Layer(name="b", colour="#2f9e44")])
     save_pyg(document, tmp_path / "c.pyg")
     loaded = load_pyg(tmp_path / "c.pyg").document
     assert [layer.colour for layer in loaded.layers] == ["#101010", "#2f9e44"]
+    assert loaded.object("otext").letter_spacing_mm == 1.5

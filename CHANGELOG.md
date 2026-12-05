@@ -9,6 +9,13 @@
   Design Space; the drag preview no longer thickens the line on screen either.
 - An unfilled shape is picked by its outline (within a few pixels), so it no longer hides what lies under
   it; a selection can be dragged from anywhere inside its box. Filled areas are drawn see-through.
+- Properties panel: the selection's position and size typed in millimetres (scaled about its top-left
+  corner, proportions optional), its layer, fill and outline width. For a text: content, font, bold/italic
+  (real font files only, no synthetic bold) and letter spacing (`TextObject.letter_spacing_mm`).
+- Number fields in the layer and properties panels apply themselves half a second after the last change:
+  the arrow buttons work without Enter, and a burst of clicks is one undo step.
+- "Lock proportions" (properties panel, on by default) also governs the canvas scale handles, edge handles
+  included; Shift while dragging a handle does the opposite for that drag.
 
 ## 0.2.0 — 2026-12-06
 
