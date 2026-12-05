@@ -118,6 +118,8 @@
   is only visible in the file.
 - A shape entirely under a **filled** one cannot be clicked; it has to be band-selected. A modifier-click
   that steps down through the stack would cover it (Alt is taken by most Linux window managers).
+- On a vector layer an outline is one pass, one spot wide, whatever its width says (the tooltip tells).
+  A real width would stroke the path into its band (Skia can) and fill that with passes along it.
 - Properties: no rotation angle field, and the size fields act on the bounding box, so resizing a rotated
   object along one axis shears it (the same as the scale handles do).
 - Bold/italic only switch between font files that exist; the Weight slider and Slant cover the rest. A

@@ -101,7 +101,9 @@ class PropertiesPanel(QWidget):
         self.outline.setSpecialValueText("auto")
         self.outline.setToolTip(
             "How wide the outline burns. Auto: an unfilled shape uses its layer's line width, "
-            "a filled one gets no outline."
+            "a filled one gets no outline.\n\n"
+            "On a vector layer the width is not used: the outline burns as a single path, one spot wide. "
+            "Any width other than auto just means a filled shape is outlined as well."
         )
 
         geometry = QFormLayout()
