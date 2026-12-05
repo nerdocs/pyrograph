@@ -9,7 +9,7 @@ from __future__ import annotations
 from laserpecker import models
 from laserpecker.device import IDENTIFY_TIMEOUT_S, LaserPecker
 from laserpecker.gcode import vector_gcode
-from laserpecker.protocol import ProtocolError, Status, WorkMode, print_start
+from laserpecker.protocol import ProtocolError, Query, Status, WorkMode, parse_name, print_start, query
 from laserpecker.transport import MockTransport, TransportError
 
 from ..document import Rect
@@ -45,6 +45,11 @@ def profile_for_model(model: models.Model) -> DeviceProfile:
 
 LP2 = profile_for_model(models.LP2)
 LP5 = profile_for_model(models.LP5)
+
+def query_name(driver: LaserPecker) -> str:
+    """The name the device reports for itself. Short timeout: an LP2 does not answer this one."""
+    return parse_name(driver.request(query(Query.NAME), timeout=IDENTIFY_TIMEOUT_S)) or ""
+
 
 #: Shown while the device reports error 1, LDS' "not in a safe state and free mode is off". On an LP5 both
 #: an open front guard and an unplugged fan raise it, and it clears as soon as the cause is gone (measured,
@@ -92,10 +97,20 @@ class LaserPeckerDevice:
         self.driver = driver or LaserPecker()
         self.model = self.driver.model
         self.profile = profile_for_model(self.model)
+        self.identity = self._read_identity()
+        """Which unit this is, for settings that belong to one machine rather than a model: the name it
+        reports (an LP5 says ``LP5-CE4B32``), or the model's name where it reports none."""
         self.free_mode = self._read_free_mode() if self.model.safety_interlock else None
         """Whether the device is in free mode (engraving allowed without the guard). PyroGraph does not
         support it on a model with a checked interlock: while it is on, no job may start. ``None`` if the
         device did not say, or on a model where it is not looked at."""
+
+    def _read_identity(self) -> str:
+        try:
+            name = query_name(self.driver)
+        except (TransportError, ProtocolError):
+            name = ""
+        return name or self.model.name
 
     def _read_free_mode(self) -> bool | None:
         try:

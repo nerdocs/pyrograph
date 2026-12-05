@@ -124,6 +124,18 @@ a barcode — and on a workpiece that margin is simply unburnt material.
 and reads each file's family name. The scan is lazy and cached — about a second, and nothing at all until
 the text tool is used. Alias families ("Sans Serif") are resolved through Qt's own matching first.
 
+## Laser alignment
+
+A machine with two lasers frames with one of them (the LP5 frames in blue), and the other need not land in
+exactly the same place: on the LP5 measured here, the IR spot sits 0.22 mm left of the blue one, the same
+everywhere on the bed. The device panel's "Laser alignment" box takes that offset per laser, as a vernier
+test reads it (right and down positive), and the worker shifts each job on that laser by the opposite
+before sending it. Raster and vector jobs alike; the framing laser is the reference and is never shifted.
+
+The values belong to one unit's optics, so they are kept per machine in the settings file, keyed by the
+name the machine reports (`LP5-CE4B32`), or the model's name where it reports none. They are not part of
+the document. Tests never see the real settings: `conftest.py` points every test at a file of its own.
+
 ## The device, off the GUI thread
 
 Every driver call blocks: connecting waits for a handshake, an upload runs for minutes. They all run on

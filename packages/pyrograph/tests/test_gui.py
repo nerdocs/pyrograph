@@ -1429,3 +1429,56 @@ def test_a_raster_only_machine_hides_the_switch(window):
     window.layers.set_machine(LP2)
     assert not window.layers._form.isRowVisible(window.layers.force_raster)
     assert window.layers.mode.text().startswith("Raster: this machine")
+
+
+# ---------------------------------------------------------------------- laser alignment
+
+
+def test_each_laser_is_shifted_by_its_own_offset(app):
+    from pyrograph.devices import LaserPeckerDevice
+    from pyrograph.gui.device import DeviceWorker
+
+    worker = DeviceWorker()
+    worker.device = LaserPeckerDevice.mock(sw_version=800)
+    worker.set_laser_offsets({1064: (-0.2, 0.1)})  # IR lands 0.2 mm left and 0.1 mm low
+    square = Path.rect(60, 80, 5, 5)
+    document = Document(
+        layers=[
+            Layer(name="blue", params=LaserParams(laser_nm=450), objects=[PathObject(path=square)]),
+            Layer(name="ir", params=LaserParams(laser_nm=1064), objects=[PathObject(path=square)]),
+        ],
+    )
+    worker.engrave(document, "test")
+    blue, ir = (upload[64:].decode() for upload in worker.device.driver.transport.uploads)
+    assert "G0 X60.000 Y80.000" in blue  # the framing laser is the reference: untouched
+    assert "G0 X60.200 Y79.900" in ir  # shifted the other way, to cancel the offset
+
+
+def test_the_alignment_is_kept_per_machine(app):
+    from pyrograph.devices import LP2, LP5
+    from pyrograph.gui import settings as gui_settings
+
+    panel = DevicePanel()
+    try:
+        sent: list[dict] = []
+        panel.laser_offsets_changed.connect(sent.append)
+        panel._opened(LP5)
+        panel._identified("LP5-TEST1")
+        assert not panel.alignment_box.isHidden()
+        assert sent[-1] == {1064: (0.0, 0.0)}  # nothing measured yet
+
+        x, y = panel._offset_fields[1064]
+        x.setValue(-0.2)
+        assert gui_settings.laser_offset("LP5-TEST1", 1064) == (-0.2, 0.0)
+        assert sent[-1] == {1064: (-0.2, 0.0)}
+
+        panel._identified("LP5-OTHER")  # another unit starts from zero
+        assert panel._offset_fields[1064][0].value() == 0.0
+        panel._identified("LP5-TEST1")  # and the first one is remembered
+        assert panel._offset_fields[1064][0].value() == pytest.approx(-0.2)
+
+        panel._opened(LP2)
+        panel._identified("LaserPecker 2")  # one laser: nothing to align
+        assert panel.alignment_box.isHidden()
+    finally:
+        panel.shutdown()

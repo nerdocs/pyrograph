@@ -30,6 +30,11 @@
   Paths are ordered nearest-neighbour. Verified on an LP5 with the blue laser: a 5 mm square lands
   exactly on its frame (a file's coordinates are the device's own, with no G-code offset), the outline
   of the best area and a centre mark burn where drawn, and print start's speed sets the burn speed.
+- Laser alignment for machines with two lasers: where the IR spot lands relative to the blue frame, entered
+  in mm in the device panel, remembered per machine (by the name it reports, e.g. `LP5-CE4B32`), and
+  cancelled by shifting that laser's jobs, raster and vector alike. Framing is the reference and is not
+  shifted. Measured on an LP5: IR 0.22 mm left of blue, the same across the bed; entering X −0.22 lines
+  the two lasers up exactly.
 
 ## 0.2.0 — 2026-12-06
 

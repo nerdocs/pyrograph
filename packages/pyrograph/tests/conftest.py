@@ -48,3 +48,30 @@ def sample_objects(png_bytes) -> list:
             transform=Transform.translate(30.0, 5.0),
         ),
     ]
+
+
+@pytest.fixture(autouse=True)
+def isolated_settings(tmp_path, monkeypatch):
+    """Every test gets settings in a file of its own, so none reads or writes the real ones in ~/.config.
+
+    Skipped quietly where Qt is not installed: the model and driver tests do not need it.
+    """
+    try:
+        from PySide6.QtCore import QSettings
+
+        from pyrograph.gui import settings as gui_settings
+    except ImportError:
+        yield
+        return
+    QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(tmp_path / "settings"))
+    monkeypatch.setattr(
+        gui_settings,
+        "settings",
+        lambda: QSettings(
+            QSettings.Format.IniFormat,
+            QSettings.Scope.UserScope,
+            gui_settings.ORGANISATION,
+            gui_settings.APPLICATION,
+        ),
+    )
+    yield

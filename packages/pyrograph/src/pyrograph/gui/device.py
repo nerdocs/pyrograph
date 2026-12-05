@@ -17,6 +17,7 @@ import copy
 from PySide6.QtCore import QCoreApplication, QObject, QThread, QTimer, Signal, Slot
 from PySide6.QtWidgets import (
     QComboBox,
+    QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -97,6 +98,9 @@ class DeviceWorker(QObject):
     """Result of a Bluetooth scan: ``(address, name)`` pairs, possibly empty."""
 
     free_mode_found = Signal()
+
+    identified = Signal(str)
+    """Which unit just connected (:attr:`LaserDevice.identity`), for the settings kept per machine."""
     """The engraver just connected is in free mode, which PyroGraph does not support."""
 
     def __init__(self) -> None:
@@ -108,6 +112,9 @@ class DeviceWorker(QObject):
         self._framing = False
         self._traced = False
         """Whether the device has reported itself running since framing started — see :meth:`_poll`."""
+        self.laser_offsets: dict[int, tuple[float, float]] = {}
+        """Where each laser lands relative to the framing one, by wavelength, in mm. A job is shifted by
+        the opposite, so it burns where the frame showed it."""
 
     @Slot()
     def start(self) -> None:
@@ -125,10 +132,15 @@ class DeviceWorker(QObject):
             return
         self._warn_if_guessed(self.device)
         self.opened.emit(self.device.profile)
+        self.identified.emit(getattr(self.device, "identity", "") or self.device.profile.name)
         if isinstance(self.device, LaserPeckerDevice) and self.device.free_mode:
             self.free_mode_found.emit()
         self._poll()
         self._timer.start()
+
+    @Slot(object)
+    def set_laser_offsets(self, offsets: dict) -> None:
+        self.laser_offsets = dict(offsets)
 
     @Slot()
     def leave_free_mode(self) -> None:
@@ -285,6 +297,9 @@ class DeviceWorker(QObject):
                 job = self._build_job(document, index)
                 if job is None:
                     continue
+                dx, dy = self.laser_offsets.get(layer.params.laser_nm, (0.0, 0.0))
+                if dx or dy:
+                    job = job.shifted(-dx, -dy)
                 if getattr(job, "skipped", None):
                     # Burning less than the document shows, without saying so, is the one outcome nobody
                     # can check afterwards — the workpiece looks finished either way.
@@ -407,6 +422,9 @@ class DevicePanel(QWidget):
 
     leave_free_mode_requested = Signal()
 
+    laser_offsets_changed = Signal(object)
+    """The alignment of the lasers was loaded or edited: ``{wavelength: (dx, dy)}`` in mm."""
+
     def __init__(self) -> None:
         super().__init__()
         self._document: Document | None = None
@@ -498,9 +516,19 @@ class DevicePanel(QWidget):
         job_box = QGroupBox("Job")
         job_box.setLayout(job)
 
+        # Laser alignment: only for a machine with more than one laser, filled in once it is known.
+        self._identity = ""
+        self._profile: DeviceProfile | None = None
+        self._offset_fields: dict[int, tuple[QDoubleSpinBox, QDoubleSpinBox]] = {}
+        self._alignment_form = QFormLayout()
+        self.alignment_box = QGroupBox("Laser alignment")
+        self.alignment_box.setLayout(self._alignment_form)
+        self.alignment_box.hide()
+
         layout = QVBoxLayout(self)
         layout.addWidget(connection_box)
         layout.addWidget(job_box)
+        layout.addWidget(self.alignment_box)
         layout.addStretch(1)
 
         self._thread = QThread(self)
@@ -526,6 +554,8 @@ class DevicePanel(QWidget):
         self.worker.found.connect(self._found)
         self.worker.free_mode_found.connect(self._offer_safe_mode)
         self.leave_free_mode_requested.connect(self.worker.leave_free_mode)
+        self.worker.identified.connect(self._identified)
+        self.laser_offsets_changed.connect(self.worker.set_laser_offsets)
         self._thread.start()
         self._update_buttons()
 
@@ -687,7 +717,66 @@ class DevicePanel(QWidget):
 
     # ------------------------------------------------------------------ worker replies
 
+    def _identified(self, identity: str) -> None:
+        """The connected unit has said who it is: offer its laser alignment, loaded from its settings.
+
+        Every laser but the first is measured against the first, because the first is the one that frames
+        (an LP5 frames in blue). A machine with one laser has nothing to align.
+        """
+        from .settings import laser_offset
+
+        self._identity = identity
+        while self._alignment_form.rowCount():
+            self._alignment_form.removeRow(0)
+        self._offset_fields = {}
+        lasers = self._profile.lasers if self._profile else ()
+        if len(lasers) < 2:
+            self.alignment_box.hide()
+            self.laser_offsets_changed.emit({})
+            return
+        reference = lasers[0]
+        note = QLabel(
+            f"Where each laser lands relative to the {reference.label} frame on {identity}, as the alignment "
+            "test reads it: right and down are positive. Jobs on that laser are shifted the other way."
+        )
+        note.setWordWrap(True)
+        note.setEnabled(False)  # a hint, drawn greyed out
+        self._alignment_form.addRow(note)
+        offsets = {}
+        for laser in lasers[1:]:
+            dx, dy = laser_offset(identity, laser.wavelength_nm)
+            offsets[laser.wavelength_nm] = (dx, dy)
+            fields = []
+            for axis, value in (("X", dx), ("Y", dy)):
+                box = QDoubleSpinBox(minimum=-5.0, maximum=5.0, decimals=2, singleStep=0.05, suffix=" mm")
+                box.setValue(value)
+                box.setToolTip(f"How far the {laser.label} spot lands from the {reference.label} one in {axis}")
+                box.valueChanged.connect(lambda _value, nm=laser.wavelength_nm: self._offset_edited(nm))
+                fields.append(box)
+            self._offset_fields[laser.wavelength_nm] = (fields[0], fields[1])
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            for axis, box in zip("XY", fields):
+                row.addWidget(QLabel(axis))
+                row.addWidget(box, 1)
+            holder = QWidget()
+            holder.setLayout(row)
+            self._alignment_form.addRow(laser.label, holder)
+        self.alignment_box.show()
+        self.laser_offsets_changed.emit(offsets)
+
+    def _offset_edited(self, wavelength_nm: int) -> None:
+        """Save an edited offset for this machine and hand the new set to the worker."""
+        from .settings import set_laser_offset
+
+        x, y = self._offset_fields[wavelength_nm]
+        set_laser_offset(self._identity, wavelength_nm, x.value(), y.value())
+        self.laser_offsets_changed.emit(
+            {nm: (bx.value(), by.value()) for nm, (bx, by) in self._offset_fields.items()}
+        )
+
     def _opened(self, profile: DeviceProfile) -> None:
+        self._profile = profile
         name = profile.name
         # The list names machine families; once connected the model is known, so say which one. The
         # combo is locked while connected, so the entry cannot be picked under its borrowed name.
@@ -703,6 +792,7 @@ class DevicePanel(QWidget):
         self.machine_opened.emit(profile)
 
     def _closed(self) -> None:
+        self.alignment_box.hide()
         for index in range(self.machine.count()):
             self.machine.setItemText(index, _MACHINES[self.machine.itemData(index)][0])
         self._connected = False

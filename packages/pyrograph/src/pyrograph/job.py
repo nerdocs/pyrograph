@@ -14,7 +14,7 @@ The LP2 still cannot take vectors — its line/fill command (`0x40`) is undecode
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from laserpecker.imaging import Raster, dither, pack_bits
 
@@ -43,6 +43,10 @@ class RasterJob:
     def y_px(self) -> int:
         return max(0, int(self.y_mm * self.dpi / MM_PER_INCH))
 
+    def shifted(self, dx: float, dy: float) -> "RasterJob":
+        """The same job placed ``dx``, ``dy`` mm further on — to cancel a laser's offset."""
+        return replace(self, x_mm=self.x_mm + dx, y_mm=self.y_mm + dy)
+
 
 @dataclass
 class VectorJob:
@@ -58,6 +62,14 @@ class VectorJob:
 
     skipped: list[str] = field(default_factory=list)
     """What could not be expressed as an outline, by object name. See :func:`build_vector_job`."""
+
+    def shifted(self, dx: float, dy: float) -> "VectorJob":
+        """The same job placed ``dx``, ``dy`` mm further on — to cancel a laser's offset."""
+        return replace(
+            self,
+            polylines=[[Point(p.x + dx, p.y + dy) for p in line] for line in self.polylines],
+            bounds=Rect(self.bounds.x + dx, self.bounds.y + dy, self.bounds.width, self.bounds.height),
+        )
 
 
 def _stroke_width_mm(obj, layer) -> float:
