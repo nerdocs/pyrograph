@@ -49,6 +49,10 @@ def profile_for_model(model: models.Model) -> DeviceProfile:
 LP2 = profile_for_model(models.LP2)
 LP5 = profile_for_model(models.LP5)
 
+VECTOR_HEADER_DPI = 254.0
+"""The resolution a vector job's header is given at (1K): the one every vector job that burnt was sent with."""
+
+
 def query_name(driver: LaserPecker) -> str:
     """The name the device reports for itself. Short timeout: an LP2 does not answer this one."""
     return parse_name(driver.request(query(Query.NAME), timeout=IDENTIFY_TIMEOUT_S)) or ""
@@ -187,13 +191,18 @@ class LaserPeckerDevice:
         """A vector job, the way LDS sends one: a G-code file (``0x20``), then print start.
 
         The file carries the outlines in device millimetres, ``nx``/``ny`` the bounding box's corner in
-        pixels at the layer's resolution, which is all print start learns of where the job is. Speed and
-        power come from print start as for a raster; the file's own ``F`` and ``S`` are overridden.
+        pixels, which is all print start learns of where the job is. Speed and power come from print start
+        as for a raster; the file's own ``F`` and ``S`` are overridden.
+
+        The header's box is always given at :data:`VECTOR_HEADER_DPI`, not at the layer's resolution: the
+        same job sent with an 8K (1270 dpi) header ran its passes without firing at all (measured on an
+        LP5), while every 1K one burnt. A vector layer has no resolution of its own, and the one a layer
+        kept from being raster must not decide whether it burns.
         """
         if not self.model.gcode_files:
             raise ValueError(f"{self.profile.name} cannot run vector jobs; switch the layer to raster")
         ltype, frequency = self._laser_settings(job.params.laser_nm, job.params.frequency_khz)
-        dpi = self.profile.nearest_dpi(job.params.dpi)
+        dpi = VECTOR_HEADER_DPI
         gcode = vector_gcode(([(p.x, p.y) for p in line] for line in job.polylines), depth=job.params.depth)
         box = job.bounds
         file_id = self.driver.upload_gcode(gcode, box.x, box.y, box.width, box.height, dpi, name, progress)

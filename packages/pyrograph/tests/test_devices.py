@@ -352,3 +352,16 @@ def test_an_lp5_vector_job_goes_as_a_g_code_file_with_print_start():
     assert (data[1], 101 - data[2]) == (12, 40)  # power and depth
     assert int.from_bytes(data[7:9], "big") == 600  # nx: 60 mm at 254 dpi
     assert (data[13], data[18]) == (1, 30)  # the IR laser at 30 kHz
+
+
+def test_a_vector_header_is_always_at_1k_whatever_the_layer_resolution():
+    """An 8K header made an LP5 run the passes without firing; the layer's raster resolution must not leak."""
+    import struct
+
+    from pyrograph.job import build_vector_job
+
+    device = LaserPeckerDevice(LaserPecker(_reporting_version(800)))
+    device.run(build_vector_job(_shapes_document(dpi=1270.0), 0))
+    header = device.driver.transport.uploads[-1][:64]
+    assert struct.unpack_from(">H", header, 17)[0] == 254
+    assert struct.unpack_from(">HH", header, 13) == (600, 800)  # 60 mm, 80 mm at 10 px/mm

@@ -49,6 +49,9 @@
   progress bar covers the whole layer instead of filling up again every pass. From the LP5's status byte
   18, measured: the pass that is burning, counting from 1, while the percentage restarts each pass. The
   mock device counts passes the same way.
+- Vector jobs always send their header at 1K (254 dpi). A layer switched back from raster kept its raster
+  resolution, hidden on a vector layer, and an LP5 given the same job with an 8K (1270 dpi) header ran
+  its passes without firing at all. Confirmed on the machine both ways.
 
 ## 0.2.0 — 2026-12-06
 
