@@ -1,0 +1,114 @@
+"""What each LaserPecker model is, keyed by the firmware version it reports.
+
+The numbers come from LaserPecker Design Space's own device table, ``pc_device_config_v15.json``
+(``https://laserpecker-prod.oss-accelerate.aliyuncs.com/config/``). The model is recognised the way LDS does
+it: by which ``softwareVersionRange`` the version query's ``SW_Version`` falls into.
+
+Coordinates on the wire are millimetres from the top-left corner of the model's full area
+(``widthPhys`` × ``heightPhys``). LDS draws its canvas at that size and sends an object's bounding box
+unchanged, so the host must use the same area or every position comes out shifted.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class LaserSource:
+    """One laser in the head. ``type`` is the ``ltype`` byte of print start.
+
+    LDS' engrave dialog offers exactly ``{0: "450nm", 1: "1064nm"}`` and sends the choice as ``ltype``.
+    (A source comment in LDS has it the other way round; the dialog is what runs.)
+    """
+
+    type: int
+    wavelength_nm: int
+    watts: float
+    frequency_khz: tuple[int, int] | None = None
+    """Range of the pulse frequency this laser takes, or ``None`` if it takes none. LDS shows the field
+    only for the 1064 nm laser, 26–60 kHz, starting at 26."""
+
+
+@dataclass(frozen=True)
+class Model:
+    name: str
+    versions: tuple[tuple[int, int], ...]
+    """Inclusive ``SW_Version`` ranges."""
+
+    area_mm: tuple[float, float]
+    """Full coordinate space, width × height (LDS ``widthPhys`` × ``heightPhys``)."""
+
+    dpi_px: dict[float, int]
+    """Resolution in DPI → the ``px`` byte of the raster header and preview."""
+
+    dpi_names: dict[float, str] = field(default_factory=dict)
+    """What LDS calls each resolution: "1K", "2K", …"""
+
+    best_area_mm: tuple[float, float] | None = None
+    """Where the laser does its best work, centred in :attr:`area_mm` (LDS ``bestWidthPhys`` ×
+    ``bestHeightPhys``). ``None`` where the whole area is equally good."""
+
+    lasers: tuple[LaserSource, ...] = field(default_factory=tuple)
+
+    packed_versions: tuple[tuple[int, int], ...] = ()
+    """``SW_Version`` ranges that accept 1-bit packed rasters (LDS ``supportDitheringRange``)."""
+
+    safety_interlock: bool = False
+    """Status error 1 ("not in a safe state") is known to mean an interlock is open, so no job may start.
+
+    Measured on the LP5: its front guard and its USB fan raise it. Not set for the LP2, where the same
+    error turns up right after boot and engraving works regardless — blocking there would stop machines
+    that are fine. Free-mode handling follows the same flag. Set it for a model once its meaning has been
+    checked on one."""
+
+    @property
+    def has_frequency(self) -> bool:
+        """Some laser on this model takes a pulse frequency (LDS ``hasFrequency``)."""
+        return any(laser.frequency_khz for laser in self.lasers)
+
+    def laser(self, wavelength_nm: int) -> LaserSource | None:
+        return next((laser for laser in self.lasers if laser.wavelength_nm == wavelength_nm), None)
+
+    def matches(self, sw_version: int) -> bool:
+        return any(lo <= sw_version <= hi for lo, hi in self.versions)
+
+    def best_area_rect(self) -> tuple[float, float, float, float] | None:
+        """The best-work area as ``(x, y, width, height)`` in device millimetres."""
+        if self.best_area_mm is None:
+            return None
+        (w, h), (bw, bh) = self.area_mm, self.best_area_mm
+        return ((w - bw) / 2, (h - bh) / 2, bw, bh)
+
+
+LP2 = Model(
+    name="LaserPecker 2",
+    versions=((300, 399), (3000, 3099), (3500, 3599), (3700, 3799)),
+    area_mm=(100.0, 100.0),
+    dpi_px={254.0: 4, 338.66666: 3, 508.0: 2},
+    dpi_names={254.0: "1K", 338.66666: "1.3K", 508.0: "2K"},
+    lasers=(LaserSource(0, 450, 5),),
+    packed_versions=((315, 349), (359, 369), (374, 399)),
+)
+
+LP5 = Model(
+    name="LaserPecker 5",
+    versions=((800, 899), (8000, 8499)),
+    area_mm=(160.0, 160.0),
+    best_area_mm=(120.0, 160.0),
+    # 4K and 8K share px 1 in LDS; the header's DPI field tells them apart.
+    dpi_px={254.0: 4, 508.0: 2, 846.66666: 1, 1270.0: 1},
+    dpi_names={254.0: "1K", 508.0: "2K", 846.66666: "4K", 1270.0: "8K"},
+    lasers=(LaserSource(0, 450, 20), LaserSource(1, 1064, 20, frequency_khz=(26, 60))),
+    safety_interlock=True,
+)
+
+#: What print start's frequency byte carries when the laser takes none — LDS' default.
+DEFAULT_FREQUENCY_KHZ = 60
+
+MODELS = (LP2, LP5)
+
+
+def model_for_version(sw_version: int) -> Model | None:
+    """The model whose firmware range contains ``sw_version``, or ``None`` if it is not known."""
+    return next((m for m in MODELS if m.matches(sw_version)), None)

@@ -12,6 +12,7 @@ from .commands import (
     RemoveObject,
     SetLayerParams,
     SetLayerVisible,
+    SetWorkArea,
     TransformObject,
     UndoStack,
 )
@@ -43,6 +44,7 @@ __all__ = [
     "RemoveObject",
     "SetLayerParams",
     "SetLayerVisible",
+    "SetWorkArea",
     "SvgImport",
     "SvgImportError",
     "TextObject",

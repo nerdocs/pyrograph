@@ -116,3 +116,24 @@ def test_a_stray_header_byte_does_not_swallow_the_frames_behind_it():
     assembler = _FrameAssembler()
     assembler.feed(b"\xaa\x00\x11\x22" + p.stop())
     assert assembler.get(0.0) == p.stop()
+
+
+# Captured from an LP5 on firmware 8.0.0 (2026-12-04): settings reply, and the two writes that toggled free
+# mode on and back off — the device acknowledged both and only ``free`` changed.
+LP5_SETTINGS = bytes.fromhex("aabb1800000100010100000001000000000000000000000002 0006".replace(" ", ""))
+LP5_FREE_ON = "aa bb 17 06 01 01 01 00 01 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 0b"
+LP5_FREE_OFF = "aa bb 17 06 01 00 01 00 01 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 0a"
+
+
+def test_settings_reply_from_an_lp5():
+    settings = p.parse_settings(LP5_SETTINGS)
+    assert settings["free"] == 0 and settings["safe"] == 1 and settings["buzzer"] == 1
+    assert settings["g_view"] == 1 and settings["key_view"] == 1 and settings["led_level"] == 2
+    assert "fan_level" not in settings, "the LP5 reply ends before it"
+
+
+def test_settings_write_matches_the_frames_that_worked_on_the_lp5():
+    settings = p.parse_settings(LP5_SETTINGS)
+    assert p.write_settings({**settings, "free": 1}).hex(" ") == LP5_FREE_ON
+    assert p.write_settings(settings).hex(" ") == LP5_FREE_OFF
+    assert p.write_settings({**settings, "z_dir": 2})[4 + 7] == 0, "LDS sends z_dir 2 as 0"

@@ -302,8 +302,15 @@ class MockTransport:
     VERSION_REPLY = bytes.fromhex("aabb0b00013c01321e8600030117")
     MAC_REPLY = bytes.fromhex("aabb0b00dc0d30aabbcc0005034f")
 
-    def __init__(self, status_ticks: int = 4) -> None:
+    def __init__(self, status_ticks: int = 4, sw_version: int | None = None) -> None:
+        """``sw_version`` makes the version query report another firmware — 800 pretends to be an LP5."""
         from . import protocol as p
+
+        if sw_version is not None:
+            reply = bytearray(self.VERSION_REPLY)
+            reply[4:6] = sw_version.to_bytes(2, "big")
+            reply[-2:] = (sum(reply[3:-2]) & 0xFFFF).to_bytes(2, "big")
+            self.VERSION_REPLY = bytes(reply)
 
         self._p = p
         self._replies: list[bytes] = []
@@ -319,6 +326,12 @@ class MockTransport:
 
         self.commands: list[bytes] = []
         """Every command frame the device received, in order."""
+
+        self.error = 0
+        """The status reply's error byte. 1 is "not in a safe state" — an LP5 with its guard open."""
+
+        self.settings: dict[str, int] = {name: 0 for name in p.SETTING_FIELDS[:20] if name} | {"safe": 1}
+        """Device settings as the settings query reports them; a settings write updates them."""
 
     # ------------------------------------------------------------------ transport interface
 
@@ -361,6 +374,12 @@ class MockTransport:
         elif func == p.Func.PRINT:
             self._handle_print(frame)
             self._replies.append(p.build_frame(p.Func.PRINT, [(1, 1)]))
+        elif func == p.Func.SETTINGS:
+            # A leading state byte, then the fields in write order (``protocol.WRITE_SETTING_FIELDS``).
+            for i, name in enumerate(p.WRITE_SETTING_FIELDS):
+                if name:
+                    self.settings[name] = frame[5 + i]
+            self._replies.append(p.build_frame(p.Func.SETTINGS, [(1, 1), (0, 1), (1, 1), (0, 1), (0, 1), (0, 1)]))
         elif func == p.Func.STOP:
             self._mode, self._rate = p.WorkMode.IDLE, 0
             self._replies.append(p.build_frame(p.Func.STOP, [(1, 1)]))
@@ -375,6 +394,9 @@ class MockTransport:
             self._replies.append(self.VERSION_REPLY)
         elif state == p.Query.MAC:
             self._replies.append(self.MAC_REPLY)
+        elif state == p.Query.SETTINGS:
+            values = [self.settings.get(name, 0) if name else 0 for name in p.SETTING_FIELDS[:20]]
+            self._replies.append(p.build_frame(p.Func.QUERY, [(value, 1) for value in values]))
         elif state == p.Query.FILE_IDS:
             # Count byte, the IDs, then two trailing bytes — the shape the real reply has.
             self._replies.append(
@@ -405,7 +427,7 @@ class MockTransport:
                 if self._file_id not in self.files:
                     self.files.append(self._file_id)
         data = [(self._mode, 1), (self._w_state, 1), (self._rate, 1)]
-        data += [(0, 1)] * 4 + [(self._file_id, 4)] + [(0, 1)] * 10
+        data += [(0, 1), (0, 1), (self.error, 1), (0, 1)] + [(self._file_id, 4)] + [(0, 1)] * 10
         return p.build_frame(p.Func.QUERY, data)
 
     def _file_ack(self) -> bytes:

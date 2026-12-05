@@ -4,17 +4,19 @@
 script an LP2 should not inherit an abstraction layer.
 """
 
-from .base import DeviceProfile, DeviceState, DeviceStatus, LaserDevice
+from .base import DeviceProfile, DeviceState, DeviceStatus, LaserDevice, LaserOption
 from .ezcad2 import GalvoAdapter, profile_for
-from .laserpecker import LP2, LaserPeckerDevice
+from .laserpecker import LP2, LP5, LaserPeckerDevice
 
 __all__ = [
     "LP2",
+    "LP5",
     "DeviceProfile",
     "DeviceState",
     "DeviceStatus",
     "GalvoAdapter",
     "LaserDevice",
+    "LaserOption",
     "LaserPeckerDevice",
     "profile_for",
 ]

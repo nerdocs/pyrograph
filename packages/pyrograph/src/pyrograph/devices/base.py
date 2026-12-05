@@ -22,13 +22,16 @@ from ..job import RasterJob
 
 
 class DeviceState(Enum):
-    """The normalised device state. Every driver maps its own vocabulary onto these five."""
+    """The normalised device state. Every driver maps its own vocabulary onto these six."""
 
     OFFLINE = "offline"
     IDLE = "idle"
     RUNNING = "running"
     PAUSED = "paused"
     ERROR = "error"
+    ASLEEP = "asleep"
+    """Connected and answering, but on standby: it ignores commands until woken on the machine itself.
+    Nothing can be framed or engraved, and a job it falls asleep in has been interrupted."""
 
 
 @dataclass(frozen=True)
@@ -47,6 +50,23 @@ class DeviceStatus:
     state: DeviceState
     progress: int | None = None
     message: str = ""
+    blocked: str = ""
+    """Why no engraving may start right now — an open guard, an unsupported mode — or empty when it may.
+
+    Separate from ``state``: an LP5 with its guard open is idle, not in error, and says so; it just must
+    not engrave. Framing is not affected — at the lowest power with the guard open is how an LP5 is meant
+    to be lined up. The GUI shows the reason, keeps Engrave off while it is set, and stops a job that is
+    running when it appears."""
+
+
+@dataclass(frozen=True)
+class LaserOption:
+    """One laser a machine can fire, as the layer panel offers it."""
+
+    wavelength_nm: int
+    label: str
+    frequency_khz: tuple[int, int] | None = None
+    """Range of pulse frequencies it takes, or ``None`` if it takes none."""
 
 
 @dataclass(frozen=True)
@@ -58,6 +78,19 @@ class DeviceProfile:
     height_mm: float
     dpi_steps: tuple[float, ...]
     max_power: int = 100
+    dpi_presets: tuple[tuple[str, float], ...] = ()
+    """Named resolutions, in the device maker's terms: ``(("1K", 254.0), ("2K", 508.0), …)``."""
+
+    lasers: tuple[LaserOption, ...] = ()
+    """The lasers a layer can pick from. Empty where there is no choice to make."""
+
+    best_area: Rect | None = None
+    """The part of the work area where the machine does its best work, if it is smaller than the whole.
+
+    The LP5 takes coordinates across 160 × 160 mm but only its central 120 × 160 mm is in its sweet spot.
+    The work area has to be the full coordinate space, or every position lands shifted; this rectangle lets
+    the editor show where the good part is."""
+
     raster: bool = True
     """The device runs bitmaps."""
 
@@ -76,6 +109,9 @@ class DeviceProfile:
     when the job is over, and polling :meth:`LaserDevice.status` afterwards would just find an idle
     machine — so the caller must not wait for one.
     """
+
+    def laser(self, wavelength_nm: int) -> LaserOption | None:
+        return next((laser for laser in self.lasers if laser.wavelength_nm == wavelength_nm), None)
 
     def nearest_dpi(self, dpi: float) -> float:
         """The supported resolution closest to ``dpi`` — a layer may ask for anything.

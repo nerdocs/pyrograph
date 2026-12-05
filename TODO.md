@@ -39,7 +39,10 @@
   the previous upload before sending the next one is the obvious next step, but the delete command is
   untested.
 - `MockTransport` answers only what the driver asks for; it is no firmware simulator.
-- Only LP2 device data is present; `DeviceProfile` for other models is not filled in.
+- Only LP2 and LP5 device data is present (`laserpecker.models`); LP3, LP4 and the rest of LDS' device table
+  are not filled in.
+- LP5: whether the machine itself refuses to fire while it reports "not in a safe state" is untested.
+- LP5 vector jobs need the native `0x20` / `0x30` file formats, still undecoded (see the line/fill item above).
 - **Material data, paper, 20 mm motif at 254 dpi:** power 15 / depth 30 leaves nothing at all; power 30 /
   depth 50 marks a filled area solidly, a 0.1 mm outline barely, a 0.3 mm outline clearly. No other
   material has been measured.

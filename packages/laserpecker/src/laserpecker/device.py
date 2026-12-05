@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass
 
 from . import protocol as p
-from .imaging import Raster, file_id_for_raster, image_to_raster
+from .imaging import Raster, file_id_for_raster, image_to_raster, pad_for_upload
 from .transport import SerialTransport, Transport, TransportError, write_bulk
 
 #: DPI steps LP2 supports, mapped to the ``px`` byte of the raster header.
@@ -85,6 +85,23 @@ class LaserPecker:
         except (TransportError, p.ProtocolError):
             pass
         return info
+
+    def settings(self, timeout: float = 3.0) -> dict[str, int]:
+        """The device's settings (free mode, buzzer, attachments, …), by LDS' names."""
+        reply = self.request(p.query(p.Query.SETTINGS), timeout=timeout, expect_func=p.Func.QUERY)
+        return p.parse_settings(reply)
+
+    def write_settings(self, settings: dict[str, int]) -> bytes:
+        """Write the full set of settings. Read them first and change only what you mean to."""
+        return self.request(p.write_settings(settings), expect_func=p.Func.SETTINGS)
+
+    def set_free_mode(self, on: bool) -> dict[str, int]:
+        """Switch free mode, leaving every other setting as the device reports it. Returns what the
+        device reports afterwards — check ``free`` there rather than assuming the write took."""
+        settings = self.settings()
+        settings["free"] = 1 if on else 0
+        self.write_settings(settings)
+        return self.settings()
 
     def file_ids(self) -> list[int]:
         return p.parse_file_ids(self.request(p.query(p.Query.FILE_IDS)))
@@ -191,6 +208,7 @@ class LaserPecker:
         """Dither, upload and start an engraving job. Returns the file ID."""
         dpi = LP2_DPI[px]
         raster = image_to_raster(image, width_mm, dpi, packed=packed, brightness=brightness, contrast=contrast)
+        raster, x_mm = pad_for_upload(raster, x_mm, dpi)
         file_id = self.upload_raster(raster, x_mm, y_mm, dpi, px, name, progress)
 
         scale = dpi / 25.4

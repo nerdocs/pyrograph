@@ -21,11 +21,13 @@ def run(path: str | None = None) -> int:
 
     from PySide6.QtWidgets import QApplication
 
+    from .interrupt import close_on_interrupt
     from .window import MainWindow
 
     app = QApplication(sys.argv[:1])
     app.setApplicationName("PyroGraph")
     window = MainWindow(path)
+    close_on_interrupt(window)
     window.show()
     return app.exec()
 

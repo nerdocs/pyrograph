@@ -112,3 +112,50 @@ def test_the_svg_shows_the_width_that_will_burn(tmp_path):
     elements = {e.get("id"): e for e in root.iter() if e.get("id")}
     assert elements["oown"].get("stroke-width") == "0.5"
     assert elements["olayer"].get("stroke-width") == "0.2"
+
+
+def test_the_laser_and_its_frequency_are_saved(tmp_path):
+    document = Document(layers=[Layer(params=LaserParams(laser_nm=1064, frequency_khz=45))])
+    path = tmp_path / "ir.pyg"
+    save_pyg(document, path)
+    assert load_pyg(path).layers[0].params == document.layers[0].params
+
+
+def test_a_file_from_before_laser_choice_opens_on_the_blue_laser(tmp_path):
+    """Older files have no laser fields; they were all burnt with the 450 nm laser."""
+    import json
+    import zipfile
+
+    path = tmp_path / "old.pyg"
+    save_pyg(Document(), path)
+    with zipfile.ZipFile(path) as archive:
+        entries = {name: archive.read(name) for name in archive.namelist()}
+    project = json.loads(entries["project.json"])
+    for layer in project["layers"]:
+        del layer["params"]["laser_nm"], layer["params"]["frequency_khz"]
+    entries["project.json"] = json.dumps(project).encode()
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, data in entries.items():
+            archive.writestr(name, data)
+
+    params = load_pyg(path).layers[0].params
+    assert (params.laser_nm, params.frequency_khz) == (450, 26)
+
+
+def test_a_file_from_a_newer_version_still_opens(tmp_path):
+    """Parameters added after this version are dropped, not a reason to refuse the whole document."""
+    import json
+    import zipfile
+
+    path = tmp_path / "newer.pyg"
+    save_pyg(Document(layers=[Layer(params=LaserParams(power=42))]), path)
+    with zipfile.ZipFile(path) as archive:
+        entries = {name: archive.read(name) for name in archive.namelist()}
+    project = json.loads(entries["project.json"])
+    project["layers"][0]["params"]["air_assist"] = True  # something this version has never heard of
+    entries["project.json"] = json.dumps(project).encode()
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, data in entries.items():
+            archive.writestr(name, data)
+
+    assert load_pyg(path).layers[0].params.power == 42

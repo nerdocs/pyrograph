@@ -31,6 +31,16 @@ class LaserParams:
     dpi: float = 254.0
     """Resolution the layer is rasterised at when the job is built."""
 
+    laser_nm: int = 450
+    """Which laser burns the layer, by wavelength — 450 nm blue or 1064 nm infrared on an LP5.
+
+    Named by wavelength rather than by a device's laser number so a document still means the same thing
+    on another machine; the driver maps it onto its own encoding and refuses a laser the machine lacks.
+    """
+
+    frequency_khz: int = 26
+    """Pulse frequency for a laser that takes one (the LP5's 1064 nm, 26–60 kHz). Ignored by others."""
+
     line_width_mm: float = 0.1
     """How wide a path is stroked when it is rasterised.
 
