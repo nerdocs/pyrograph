@@ -40,6 +40,9 @@ def profile_for_model(model: models.Model) -> DeviceProfile:
         paths=model.gcode_files,
         rotary=True,
         autofocus=True,
+        depth_speeds=model.depth_speed_mm_s,
+        raster_speed=model.raster_speed,
+        dot_dwell_us=model.dot_dwell_us,
     )
 
 

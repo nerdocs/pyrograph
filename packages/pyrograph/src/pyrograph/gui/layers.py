@@ -59,6 +59,12 @@ SETTLE_MS = 500
 """How long a field has to stay unchanged before its value is applied."""
 
 
+def _speed_text(mm_s: float) -> str:
+    """A speed for a hint: whole mm/s down to 10, two significant figures below (depth 100 is 0.46 mm/s,
+    which rounds to a misleading 0)."""
+    return f"{mm_s:.0f} mm/s" if mm_s >= 10 else f"{mm_s:.2g} mm/s"
+
+
 def _swatch(colour: str) -> QIcon:
     pixmap = QPixmap(SWATCH_PX, SWATCH_PX)
     pixmap.fill(QColor(colour))
@@ -118,8 +124,19 @@ class LayerPanel(QWidget):
         self.power = QSpinBox(minimum=1, maximum=100, suffix=" %")
         self.depth = QSpinBox(minimum=1, maximum=100)
         self.passes = QSpinBox(minimum=1, maximum=99)
-        self.speed = QSpinBox(minimum=0, maximum=1000, suffix=" mm/s")
-        self.speed.setSpecialValueText("device default")
+        # Up to what the LP5's own depth curve reaches (about 9950 mm/s at depth 1).
+        self.speed = QSpinBox(minimum=0, maximum=10000, singleStep=10, suffix=" mm/s")
+        self.speed.setSpecialValueText("from depth")
+        self.depth_hint = QLabel()
+        self.depth_hint.setEnabled(False)  # a hint, drawn greyed out
+        depth_row = QHBoxLayout()
+        depth_row.setContentsMargins(0, 0, 0, 0)
+        depth_row.addWidget(self.depth, 1)
+        depth_row.addWidget(self.depth_hint)
+        self._depth_row = QWidget()
+        self._depth_row.setLayout(depth_row)
+        self.speed.valueChanged.connect(lambda _value: self._update_speed_rows())
+        self.depth.valueChanged.connect(lambda _value: self._update_speed_rows())
         self.dpi = QDoubleSpinBox(minimum=1.0, maximum=4000.0, decimals=0, suffix=" dpi")
         self.line_width = QDoubleSpinBox(minimum=0.01, maximum=10.0, decimals=2, singleStep=0.05, suffix=" mm")
         self.hatch = QDoubleSpinBox(minimum=0.0, maximum=10.0, decimals=2, singleStep=0.05, suffix=" mm")
@@ -177,9 +194,10 @@ class LayerPanel(QWidget):
         form.addRow("Laser", self.laser)
         form.addRow("Frequency", self.frequency)
         form.addRow("Power", self.power)
-        form.addRow("Depth", self.depth)
-        form.addRow("Passes", self.passes)
+        # Speed first: it decides whether depth is used at all.
         form.addRow("Speed", self.speed)
+        form.addRow("Depth", self._depth_row)
+        form.addRow("Passes", self.passes)
         form.addRow("Resolution", resolution)
         self._resolution = resolution
         form.addRow("Line width", self.line_width)
@@ -441,6 +459,78 @@ class LayerPanel(QWidget):
         self._form.setRowVisible(self.line_width, raster)
         self._form.setRowVisible(self.hatch, not raster)
         self._form.setRowVisible(self.hatch_angle, not raster)
+        self._update_speed_rows()
+
+    def _current_layer(self):
+        if self._document is None or not 0 <= self.current_index < len(self._document.layers):
+            return None
+        return self._document.layers[self.current_index]
+
+    def _update_speed_rows(self) -> None:
+        """Show which of speed and depth will be used, and what depth means on this layer.
+
+        A vector job runs at the speed when one is set, and at the speed the machine's own curve gives
+        for the depth when it is not, the way Design Space drives it. A bitmap is burnt dot by dot: depth
+        is how long each dot burns, and on an LP5 the speed is not read at all, so it is not offered.
+        """
+        layer = self._current_layer()
+        if layer is None:
+            return
+        raster = self.is_raster(layer)
+        machine = self._machine
+        speed_counts = not raster or machine is None or machine.raster_speed
+        self._form.setRowVisible(self.speed, speed_counts)
+        low, high = self.depth.minimum(), self.depth.maximum()
+        depth_range = f"Range {low}–{high}."
+        speed_range = f"Range 0–{self.speed.maximum():,} mm/s".replace(",", " ")
+        if raster:
+            self.depth.setVisible(True)
+            self.depth.setEnabled(True)
+            self.depth_hint.setText("")
+            dwell = machine.dot_dwell_us if machine is not None else 0.0
+            per_dot = (
+                f" Each dot dwells depth × {dwell:g} µs on this machine: {low * dwell:g} µs to "
+                f"{high * dwell / 1000:g} ms."
+                if dwell
+                else ""
+            )
+            self.depth.setToolTip(
+                "How long the laser burns each dot of the bitmap: deeper is darker.\n\n"
+                f"{depth_range}{per_dot}"
+            )
+            self.speed.setToolTip(
+                f"How fast the laser moves while burning, where the machine uses it.\n\n{speed_range}."
+            )
+            return
+        from_depth = self.speed.value() == 0
+        # With a speed set, depth is not used. Its old value stays in the layer, ready for when the speed
+        # goes back to "from depth", but showing it greyed out reads as if it still counted.
+        self.depth.setVisible(from_depth)
+        self.depth.setEnabled(from_depth)
+        curve = machine.depth_speeds if machine is not None else ()
+        if not from_depth:
+            self.depth_hint.setText("not used: the speed is set")
+        elif curve:
+            self.depth_hint.setText(f"≈ {_speed_text(curve[self.depth.value() - 1])}")
+        else:
+            self.depth_hint.setText("")
+        self.speed.setToolTip(
+            "How fast the laser moves while burning. Set it to 0 (shown as \"from depth\") to have the "
+            "machine pick the speed from the depth below with its own curve, as Design Space does; any "
+            f"other value is used as it is.\n\n{speed_range}, 0 meaning \"from depth\"."
+        )
+        if curve:
+            depth_range += (
+                f" On this machine that is {_speed_text(curve[low - 1])} at {low} down to "
+                f"{_speed_text(curve[high - 1])} at {high}."
+            )
+        self.depth.setToolTip(
+            "Used only while the speed is \"from depth\": the machine turns it into a speed with its own "
+            f"curve, as Design Space does. Deeper is slower.\n\n{depth_range}"
+            if from_depth
+            else "Not used: the speed above is set. Set the speed to \"from depth\" to use the machine's "
+            f"depth curve instead, as Design Space does.\n\n{depth_range}"
+        )
 
     def _field_changed(self, _value) -> None:
         if not self._loading:

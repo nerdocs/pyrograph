@@ -100,6 +100,17 @@ class DeviceProfile:
     rotary: bool = False
     autofocus: bool = False
 
+    depth_speeds: tuple[float, ...] = ()
+    """The speed in mm/s each depth stands for on a vector job when no speed is set (index = depth − 1), the
+    machine's own curve. Empty where it is not known."""
+
+    raster_speed: bool = True
+    """Whether a raster job's speed means anything. False where the machine burns bitmaps dot by dot and
+    only depth (the dwell on each dot) counts."""
+
+    dot_dwell_us: float = 0.0
+    """How long a bitmap dot burns per step of depth, in µs, where known (20 on the LP2 and LP5)."""
+
     streams: bool = False
     """The device has no hand-over stage — sending the job *is* running it.
 

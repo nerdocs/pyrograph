@@ -39,6 +39,12 @@
   curves. Subtract cuts the bottom shape with everything above it: knockout text is a plate minus its text.
   The result takes the bottom shape's place and settings; text becomes outlines after a warning; bitmaps
   and open lines are refused. One undo step.
+- Speed and depth say which one counts. On a vector layer, speed "from depth" (formerly "device default")
+  lets the machine pick the speed from depth with its own curve, as Design Space does, and the LP5's curve
+  is shown beside depth (≈ 3457 mm/s at depth 10); any other speed greys depth out. On an LP5 raster layer
+  speed is not offered, because the firmware burns a bitmap dot by dot and only depth (the dwell on each
+  dot, depth × 20 µs) counts. The LP2 does the same (firmware 3.16 never reads print start's speed), so it
+  behaves identically. Speed goes up to 10 000 mm/s, the range the LP5's own curve covers.
 
 ## 0.2.0 — 2026-12-06
 

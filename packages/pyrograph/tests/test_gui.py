@@ -1524,3 +1524,67 @@ def test_shift_clicking_away_the_last_selected_shape_starts_no_drag(drawing):
     assert not errors, errors
     assert drawing.canvas.selection == []
     assert rect.bounds() == before
+
+
+# ---------------------------------------------------------------------- speed and depth
+
+
+def test_on_a_vector_layer_a_set_speed_greys_out_depth(window):
+    from pyrograph.devices import LP5
+
+    window.layers.set_machine(LP5)
+    window.layers.add_layer()  # empty, so a vector layer
+    panel = window.layers
+    assert panel.speed.text() == "from depth"
+    assert panel.depth.isEnabled()
+    panel.depth.setValue(10)
+    assert panel.depth_hint.text() == "≈ 3457 mm/s"  # the LP5's own curve
+
+    panel.depth.setValue(100)
+    assert panel.depth_hint.text() == "≈ 0.46 mm/s"  # slow, but not zero
+    panel._apply_params()  # what the settle timer does half a second later
+
+    panel.speed.setValue(200)
+    panel._apply_params()
+    assert panel.depth.isHidden()  # no stale value left on show
+    assert panel.depth_hint.text() == "not used: the speed is set"
+    assert window.document.layers[1].params.depth == 100  # kept for when the speed goes back to 0
+    panel.speed.setValue(0)
+    assert not panel.depth.isHidden() and panel.depth.value() == 100
+    assert "Set it to 0" in panel.speed.toolTip()
+
+
+def test_on_an_lp5_raster_layer_speed_is_not_offered(window):
+    from pyrograph.devices import LP2, LP5
+
+    window.layers.set_machine(LP5)  # the fixture's layer holds a bitmap: raster
+    panel = window.layers
+    assert not panel._form.isRowVisible(panel.speed)
+    assert panel.depth.isEnabled() and "dot" in panel.depth.toolTip()
+
+    window.layers.set_machine(LP2)  # its firmware does not read the speed either (3.16, checked)
+    assert not panel._form.isRowVisible(panel.speed)
+    assert "depth × 20 µs" in panel.depth.toolTip()
+
+
+def test_the_lp5_curve_covers_every_depth():
+    from laserpecker.models import LP5
+
+    curve = LP5.depth_speed_mm_s
+    assert len(curve) == 100
+    assert curve[0] == pytest.approx(9949.69) and curve[9] == pytest.approx(3457.31)
+    assert all(a > b for a, b in zip(curve, curve[1:]))  # deeper is always slower
+
+
+def test_speed_and_depth_tooltips_give_their_ranges(window):
+    from pyrograph.devices import LP5
+
+    window.layers.set_machine(LP5)
+    window.layers.add_layer()  # vector
+    panel = window.layers
+    assert "Range 0–10 000 mm/s" in panel.speed.toolTip()
+    assert "Range 1–100" in panel.depth.toolTip()
+    assert "9950 mm/s at 1 down to 0.46 mm/s at 100" in panel.depth.toolTip()
+
+    panel._list.setCurrentRow(0)  # the fixture's bitmap layer: raster
+    assert "20 µs to 2 ms" in panel.depth.toolTip()

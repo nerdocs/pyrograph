@@ -43,6 +43,10 @@
 - Only LP2 and LP5 device data is present (`laserpecker.models`); LP3, LP4 and the rest of LDS' device table
   are not filled in.
 - LP5: whether the machine itself refuses to fire while it reports "not in a safe state" is untested.
+- **Decode LDS' `0x30` point files and test them on an LP5 one day.** It is what LDS sends both an LP5 and an
+  LP2 (firmware 3.14+, `data_format_30`) for vectors; LDS' encoder is `svg_to_points_wasm` in the same
+  WebAssembly module as `svg2gcode`, so it can be run on test drawings, and both firmwares hold the
+  decoder. It would give the LP2 vectors too (its firmware has no G-code). The LP5 keeps `0x20` as default.
 - LP5 vector jobs go as G-code files (`0x20`), verified on the machine (2026-12-05). LDS itself sends
   vectors to an LP5 as `0x30` point files (WebAssembly `svg_to_points_wasm`, undecoded) and uses `0x20`
   for relief and metal cutting; `0x20` is the readable one. Not yet tried: the IR laser on a vector job,
