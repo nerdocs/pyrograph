@@ -35,6 +35,10 @@
   cancelled by shifting that laser's jobs, raster and vector alike. Framing is the reference and is not
   shifted. Measured on an LP5: IR 0.22 mm left of blue, the same across the bed; entering X −0.22 lines
   the two lasers up exactly.
+- Union, Subtract, Intersect and Exclude in the Modify menu (Inkscape's keys), done with Skia so curves stay
+  curves. Subtract cuts the bottom shape with everything above it: knockout text is a plate minus its text.
+  The result takes the bottom shape's place and settings; text becomes outlines after a warning; bitmaps
+  and open lines are refused. One undo step.
 
 ## 0.2.0 — 2026-12-06
 

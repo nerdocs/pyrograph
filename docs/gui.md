@@ -34,6 +34,7 @@ Qt Widgets (PySide6), started with `pyrograph-gui [file.pyg]`.
 | `gui/properties.py` | Exact position, size, layer, fill and outline of the selection; text content, font and spacing |
 | `gui/device.py` | Connecting, framing, engraving — on a worker thread |
 | `gui/arrange.py` | Align, distribute, mirror, rotate, array — each returns a command |
+| `document/boolean.py` | Union, subtract, intersect, exclude of the selection (Skia); the window's Modify menu calls it |
 | `gui/dialogs.py` | Text, QR code, barcode, array |
 | `gui/icons.py` | The tool pictograms, drawn rather than shipped |
 | `gui/fonts.py` | Family name → font file, which Qt does not tell us |
@@ -123,6 +124,18 @@ a barcode — and on a workpiece that margin is simply unburnt material.
 `QFontDatabase` nor `QRawFont` exposes a path, so `gui/fonts.py` scans the platform's font directories once
 and reads each file's family name. The scan is lazy and cached — about a second, and nothing at all until
 the text tool is used. Alias families ("Sans Serif") are resolved through Qt's own matching first.
+
+## Combining shapes
+
+Modify → Union, Subtract, Intersect, Exclude (Ctrl++, Ctrl+−, Ctrl+*, Ctrl+^, as in Inkscape's Path menu)
+replace two or more selected shapes with one, computed by Skia (`pyrograph.document.boolean`), curves kept.
+They decide what happens where shapes overlap, which otherwise is nothing: two filled squares that overlap
+are hatched separately on a vector layer and burn the overlap twice.
+
+Subtract cuts the bottom-most selected shape with everything above it, whatever order they were picked in,
+so knockout text is a filled plate with the text placed on top, both selected, Subtract. The result takes the
+bottom shape's place, layer, fill and outline, and the whole change is one undo step. Text becomes outlines
+(it asks first); bitmaps and open lines have no area and are refused with a message.
 
 ## Laser alignment
 

@@ -37,6 +37,8 @@ from ..document import (
     save_pyg,
 )
 from ..devices import DeviceProfile
+from ..document.boolean import LABELS as COMBINE_LABELS
+from ..document.boolean import CombineError, Operation, combine, converts_text
 from . import arrange, dialogs, icons, settings
 from .canvas import CanvasView
 from .device import DevicePanel
@@ -136,6 +138,28 @@ class MainWindow(QMainWindow):
             self.act_delete,
         ]
 
+        # Inkscape's keys for its Path menu, which is where these four come from.
+        keys_for = {
+            Operation.UNION: "Ctrl++",
+            Operation.SUBTRACT: "Ctrl+-",
+            Operation.INTERSECT: "Ctrl+*",
+            Operation.EXCLUDE: "Ctrl+^",
+        }
+        tips = {
+            Operation.UNION: "Merge the selected shapes into one",
+            Operation.SUBTRACT: "Cut everything above the bottom shape out of it (knockout text)",
+            Operation.INTERSECT: "Keep only where all the selected shapes overlap",
+            Operation.EXCLUDE: "Keep where an odd number of the selected shapes overlap",
+        }
+        self.combine_actions: dict[Operation, QAction] = {}
+        for operation in Operation:
+            action = self._action(
+                f"&{COMBINE_LABELS[operation]}", lambda _=False, o=operation: self._combine(o), keys_for[operation]
+            )
+            action.setStatusTip(tips[operation])
+            action.setToolTip(tips[operation])
+            self.combine_actions[operation] = action
+
     def _build_menus(self) -> None:
         file_menu = self.menuBar().addMenu("&File")
         file_menu.addActions([self.act_new, self.act_open, self.act_import])
@@ -170,6 +194,8 @@ class MainWindow(QMainWindow):
         modify.addAction(self._action("Mirror &vertically", lambda: self._mirror(False)))
         modify.addAction(self._action("Rotate 90° &clockwise", lambda: self._rotate(90)))
         modify.addAction(self._action("Rotate 90° &anticlockwise", lambda: self._rotate(-90)))
+        modify.addSeparator()
+        modify.addActions(list(self.combine_actions.values()))
         modify.addSeparator()
         modify.addAction(self._action("Duplicate as a&rray…", self._array))
 
@@ -313,6 +339,8 @@ class MainWindow(QMainWindow):
         selected = bool(self.canvas.selection)
         for action in self._selection_actions:
             action.setEnabled(selected)
+        for action in self.combine_actions.values():
+            action.setEnabled(len(self.canvas.selection) >= 2)
         bounds = self.canvas.selection_bounds()
         if bounds is None:
             self._size.setText("")
@@ -379,6 +407,34 @@ class MainWindow(QMainWindow):
 
     def _rotate(self, degrees: float) -> None:
         self.apply(arrange.rotate(self.document, self.canvas.selection, degrees))
+
+    def _combine(self, operation: Operation, confirm: bool = True) -> None:
+        """Replace the selection by its union, difference, intersection or exclusion (see
+        :mod:`pyrograph.document.boolean`), as one undo step."""
+        ids = list(self.canvas.selection)
+        if len(ids) < 2:
+            return
+        title = COMBINE_LABELS[operation]
+        if confirm and converts_text(self.document, ids):
+            answer = QMessageBox.question(
+                self,
+                title,
+                "The text in the selection becomes outlines and can no longer be edited as text. "
+                "Undo brings it back.",
+                QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
+            )
+            if answer is not QMessageBox.StandardButton.Ok:
+                return
+        try:
+            command, combined = combine(self.document, ids, operation)
+        except CombineError as error:
+            QMessageBox.information(self, title, str(error))
+            return
+        if not combined.path.segments:
+            QMessageBox.information(self, title, "Nothing would be left: the shapes do not overlap that way.")
+            return
+        self.apply(command)
+        self.canvas.set_selection([combined.id])
 
     def _array(self) -> None:
         bounds = self.canvas.selection_bounds()

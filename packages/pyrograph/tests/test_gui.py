@@ -1482,3 +1482,24 @@ def test_the_alignment_is_kept_per_machine(app):
         assert panel.alignment_box.isHidden()
     finally:
         panel.shutdown()
+
+
+# ---------------------------------------------------------------------- combining shapes
+
+
+def test_combining_from_the_menu_replaces_the_selection_with_one_shape(window):
+    from pyrograph.document.boolean import Operation
+
+    rect = window.document.layers[0].objects[0]
+    other = PathObject(path=Path.rect(25, 15, 30, 20), fill=True)
+    window.apply(AddObject(0, other))
+    window.canvas.set_selection([rect.id])
+    assert not window.combine_actions[Operation.UNION].isEnabled()  # one shape is not enough
+    window.canvas.set_selection([rect.id, other.id])
+    assert window.combine_actions[Operation.UNION].isEnabled()
+
+    window.combine_actions[Operation.UNION].trigger()
+    shapes = [obj for obj in window.document.objects() if isinstance(obj, PathObject)]
+    assert len(shapes) == 1 and window.canvas.selection == [shapes[0].id]
+    window.undo()
+    assert rect.id in [obj.id for obj in window.document.objects()]
