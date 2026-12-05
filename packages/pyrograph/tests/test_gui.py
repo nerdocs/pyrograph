@@ -1589,3 +1589,47 @@ def test_speed_and_depth_tooltips_give_their_ranges(window):
 
     panel._list.setCurrentRow(0)  # the fixture's bitmap layer: raster
     assert "20 µs to 2 ms" in panel.depth.toolTip()
+
+
+# ---------------------------------------------------------------------- passes in the progress bar
+
+
+def test_progress_names_the_pass_and_covers_the_whole_layer():
+    from pyrograph.devices import DeviceState, DeviceStatus
+    from pyrograph.gui.device import job_progress
+
+    def running(rate, current):
+        return DeviceStatus(DeviceState.RUNNING, progress=rate, current_pass=current)
+
+    assert job_progress("Logo", 3, running(52, 1)) == ("engraving Logo, pass 1 of 3", 17)
+    assert job_progress("Logo", 3, running(40, 2)) == ("engraving Logo, pass 2 of 3", 46)
+    assert job_progress("Logo", 3, running(98, 3)) == ("engraving Logo, pass 3 of 3", 99)
+    assert job_progress("Logo", 1, running(40, 1)) == ("engraving Logo", 40)  # one pass: nothing to count
+    # Right after a start the LP5 repeats the previous job's numbers once (measured: pass 20 at 99 %).
+    assert job_progress("Logo", 3, running(99, 20)) == ("engraving Logo", 0)
+    assert job_progress("Logo", 3, running(40, None)) == ("engraving Logo", 40)  # a machine that does not say
+
+
+def test_a_three_pass_job_counts_its_passes_and_the_bar_only_goes_up(app, png_bytes):
+    from pyrograph.devices import LaserPeckerDevice
+    from pyrograph.gui.device import DeviceWorker
+
+    worker = DeviceWorker()
+    worker.device = LaserPeckerDevice.mock(sw_version=800)
+    seen: list[tuple[str, int]] = []
+    worker.progress.connect(lambda label, percent: seen.append((label, percent)))
+    document = Document(
+        layers=[
+            Layer(
+                name="logo",
+                params=LaserParams(passes=3),
+                objects=[ImageObject(data=png_bytes, width_mm=5.0, height_mm=5.0)],
+            )
+        ]
+    )
+    worker.engrave(document, "test")
+    burning = [(label, percent) for label, percent in seen if label.startswith("engraving")]
+    labels = {label for label, _ in burning}
+    assert {"engraving logo, pass 1 of 3", "engraving logo, pass 2 of 3", "engraving logo, pass 3 of 3"} <= labels
+    percents = [percent for _, percent in burning]
+    assert percents == sorted(percents), percents

@@ -74,6 +74,24 @@ _COLOUR = {
 }
 
 
+def job_progress(label: str, passes: int, state: DeviceStatus) -> tuple[str, int]:
+    """The progress bar's label and percentage for a layer burning ``passes`` times.
+
+    A machine that says which pass is running gets "pass 2 of 3" in the label, and the bar covers the
+    whole layer rather than restarting at every pass: (pass − 1 + that pass's percentage) ÷ passes. A pass
+    number outside 1..passes is ignored; an LP5 repeats the previous job's once right after the start.
+    """
+    if state.progress is None:
+        return f"engraving {label}", UNKNOWN
+    current = state.current_pass
+    if current is not None and current > passes:
+        return f"engraving {label}", 0  # the previous job's numbers, repeated once after the start
+    if passes > 1 and current is not None and current >= 1:
+        overall = ((current - 1) * 100 + min(state.progress, 100)) // passes
+        return f"engraving {label}, pass {current} of {passes}", overall
+    return f"engraving {label}", state.progress
+
+
 class DeviceWorker(QObject):
     """The driver, one thread away from the GUI. Every slot here blocks and that is fine."""
 
@@ -315,7 +333,7 @@ class DeviceWorker(QObject):
                 if not self.device.profile.streams:
                     # A machine that streams has already finished by the time run() returns; waiting for
                     # it to report itself running would only burn the start timeout once per layer.
-                    self._wait(layer.name)
+                    self._wait(layer.name, layer.params.passes)
         except Exception as error:
             self.failed.emit(str(error))
         finally:
@@ -329,7 +347,7 @@ class DeviceWorker(QObject):
             return build_raster_job(document, index)
         return build_vector_job(document, index)
 
-    def _wait(self, label: str) -> None:
+    def _wait(self, label: str, passes: int = 1) -> None:
         """Poll until the device stops running, letting queued pause/abort calls through in between.
 
         A machine that has just been handed a job still reports itself idle for a moment, so the first
@@ -360,7 +378,7 @@ class DeviceWorker(QObject):
                 started = True
             elif started or waited_ms >= START_TIMEOUT_MS:
                 return
-            self.progress.emit(f"engraving {label}", UNKNOWN if state.progress is None else state.progress)
+            self.progress.emit(*job_progress(label, passes, state))
             QCoreApplication.processEvents()
             QThread.msleep(WAIT_STEP_MS)
             waited_ms += WAIT_STEP_MS

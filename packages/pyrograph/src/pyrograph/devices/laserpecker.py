@@ -139,10 +139,14 @@ class LaserPeckerDevice:
             return DeviceStatus(DeviceState.OFFLINE, message=str(error))
         blocked = blocked_reason(raw, self.free_mode, self.model)
         if raw.w_state == 4:  # held — the same value the driver's status uses to mean "not finished"
-            return DeviceStatus(DeviceState.PAUSED, progress=raw.rate, blocked=blocked)
+            return DeviceStatus(DeviceState.PAUSED, progress=raw.rate, blocked=blocked, current_pass=raw.print_times)
         state = _STATE.get(raw.mode, DeviceState.IDLE)
         message = raw.error_text if state is DeviceState.ERROR else ASLEEP if state is DeviceState.ASLEEP else ""
-        return DeviceStatus(state, progress=raw.rate, message=message, blocked=blocked)
+        # Status byte 18 is the pass that is burning, from 1 (measured on an LP5 over three passes).
+        current_pass = raw.print_times if state is DeviceState.RUNNING else None
+        return DeviceStatus(
+            state, progress=raw.rate, message=message, blocked=blocked, current_pass=current_pass
+        )
 
     def frame(self, bounds: Rect, power: int = 1) -> None:
         self.driver.preview(bounds.x, bounds.y, bounds.width, bounds.height, power)

@@ -45,6 +45,10 @@
   speed is not offered, because the firmware burns a bitmap dot by dot and only depth (the dwell on each
   dot, depth × 20 µs) counts. The LP2 does the same (firmware 3.16 never reads print start's speed), so it
   behaves identically. Speed goes up to 10 000 mm/s, the range the LP5's own curve covers.
+- A layer burning more than one pass says which pass is running ("engraving Logo, pass 2 of 3"), and its
+  progress bar covers the whole layer instead of filling up again every pass. From the LP5's status byte
+  18, measured: the pass that is burning, counting from 1, while the percentage restarts each pass. The
+  mock device counts passes the same way.
 
 ## 0.2.0 — 2026-12-06
 

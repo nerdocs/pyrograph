@@ -319,6 +319,8 @@ class MockTransport:
         self._mode = p.WorkMode.IDLE
         self._w_state = 0
         self._rate = 0
+        self._passes = 1
+        self._pass = 0
         self._file_id = 0
         self.files: list[int] = []
         self.uploads: list[bytes] = []
@@ -417,6 +419,7 @@ class MockTransport:
         if state == p.PrintState.START:
             self._file_id = int.from_bytes(frame[7:11], "big")
             self._mode, self._w_state, self._rate = p.WorkMode.ENGRAVING, 1, 0
+            self._passes, self._pass = max(1, frame[4 + 12]), 1
         elif state == p.PrintState.HOLD:
             self._w_state = 4
         elif state == p.PrintState.CONTINUE:
@@ -426,12 +429,16 @@ class MockTransport:
         p = self._p
         if self._mode == p.WorkMode.ENGRAVING and self._w_state != 4:
             self._rate = min(100, self._rate + 100 // self._status_ticks)
-            if self._rate >= 100:
+            if self._rate >= 100 and self._pass < self._passes:
+                # Like an LP5: the percentage starts again for every pass, and byte 18 says which one.
+                self._pass, self._rate = self._pass + 1, 0
+            elif self._rate >= 100:
                 self._mode, self._w_state = p.WorkMode.IDLE, 255
                 if self._file_id not in self.files:
                     self.files.append(self._file_id)
         data = [(self._mode, 1), (self._w_state, 1), (self._rate, 1)]
-        data += [(0, 1), (0, 1), (self.error, 1), (0, 1)] + [(self._file_id, 4)] + [(0, 1)] * 10
+        data += [(0, 1), (0, 1), (self.error, 1), (0, 1)] + [(self._file_id, 4)]
+        data += [(0, 1)] * 3 + [(self._pass, 1)] + [(0, 1)] * 6  # byte 18: the pass that is burning
         return p.build_frame(p.Func.QUERY, data)
 
     def _file_ack(self) -> bytes:

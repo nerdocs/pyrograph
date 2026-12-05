@@ -58,6 +58,14 @@ class DeviceStatus:
     to be lined up. The GUI shows the reason, keeps Engrave off while it is set, and stops a job that is
     running when it appears."""
 
+    current_pass: int | None = None
+    """Which pass of a multi-pass job is burning, counting from 1, where the machine says.
+
+    With it, ``progress`` is the progress of that pass: an LP5 restarts its percentage every pass
+    (measured: 0→88 %, then 4→92 %, then 10→98 % over three). ``None`` where the machine does not say, or
+    nothing is running. A caller must still check it against the job's own pass count: right after a
+    start the LP5 repeats the previous job's numbers once."""
+
 
 @dataclass(frozen=True)
 class LaserOption:
