@@ -309,12 +309,8 @@ class DeviceWorker(QObject):
             self.progress.emit("", 0)
 
     def _build_job(self, document: Document, index: int):
-        """A raster or a set of outlines, depending on what the attached machine runs.
-
-        Neither is derived from the other: an LP2's native format is the bitmap, a galvo has no bitmap
-        format at all. The profile decides, so the panel never learns which machine is attached.
-        """
-        if self.device.profile.raster:
+        """A raster or a set of outlines, depending on the layer and what the attached machine runs."""
+        if self.device.profile.runs_raster(document.layers[index]):
             return build_raster_job(document, index)
         return build_vector_job(document, index)
 

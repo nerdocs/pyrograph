@@ -23,6 +23,13 @@
   `uharfbuzz`, `skia-pathops`.
 - A middle-button drag pans the canvas in every tool. Each tool has a key: V select, H pan, L line,
   R rectangle, E ellipse, P polyline, G polygon, T text, Q QR code, B barcode (shown in the tooltips).
+- Vector engraving on the LP5: a layer of shapes and text is traced, with fills hatched, and sent the way
+  Design Space sends vectors, as a G-code file (`0x20`) plus print start. The G-code follows LDS' own
+  `svg2gcode` output line for line, with a 0.01 mm grid added (`M3042`). A layer holding an image is
+  raster, and any layer can be forced to raster; the layer list and panel say which each layer is.
+  Paths are ordered nearest-neighbour. Verified on an LP5 with the blue laser: a 5 mm square lands
+  exactly on its frame (a file's coordinates are the device's own, with no G-code offset), the outline
+  of the best area and a centre mark burn where drawn, and print start's speed sets the burn speed.
 
 ## 0.2.0 — 2026-12-06
 

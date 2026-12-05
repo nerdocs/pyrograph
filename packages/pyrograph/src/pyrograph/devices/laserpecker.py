@@ -8,11 +8,12 @@ from __future__ import annotations
 
 from laserpecker import models
 from laserpecker.device import IDENTIFY_TIMEOUT_S, LaserPecker
+from laserpecker.gcode import vector_gcode
 from laserpecker.protocol import ProtocolError, Status, WorkMode, print_start
 from laserpecker.transport import MockTransport, TransportError
 
 from ..document import Rect
-from ..job import RasterJob
+from ..job import RasterJob, VectorJob
 from .base import DeviceProfile, DeviceState, DeviceStatus, LaserOption
 
 
@@ -34,7 +35,9 @@ def profile_for_model(model: models.Model) -> DeviceProfile:
         else (),
         best_area=Rect(*best) if best else None,
         raster=True,
-        paths=False,  # the line/fill command (0x40) is not decoded yet
+        # Vector jobs go as G-code files (0x20) where the model runs them; the LP2's own line format
+        # (0x40) is not decoded.
+        paths=model.gcode_files,
         rotary=True,
         autofocus=True,
     )
@@ -129,17 +132,20 @@ class LaserPeckerDevice:
     def stop_frame(self) -> None:
         self.driver.preview_stop()
 
-    def run(self, job: RasterJob, name: str = "pyrograph", progress=None) -> None:
-        """Upload the raster and start engraving. Returns once the device has taken the job.
+    def run(self, job: RasterJob | VectorJob, name: str = "pyrograph", progress=None) -> None:
+        """Upload the job and start engraving. Returns once the device has taken the job.
 
         Free mode is asked again first: it can be switched on at the machine or in the vendor app after
         connecting, and the status poll only knows what was read then.
         """
-        ltype, frequency = self._laser_settings(job.params.laser_nm, job.params.frequency_khz)
         if self.model.safety_interlock:
             self.free_mode = self._read_free_mode()
             if self.free_mode:
                 raise ValueError(f"Not engraving: {FREE_MODE} — switch it off in the vendor app or reconnect")
+        if isinstance(job, VectorJob):
+            self._run_vector(job, name, progress)
+            return
+        ltype, frequency = self._laser_settings(job.params.laser_nm, job.params.frequency_khz)
         file_id = self.driver.upload_raster(job.raster, job.x_mm, job.y_mm, job.dpi, name, progress)
         self.driver.send(
             print_start(
@@ -148,6 +154,35 @@ class LaserPeckerDevice:
                 depth=job.params.depth,
                 nx=job.x_px,
                 ny=job.y_px,
+                times=job.params.passes,
+                speed=job.params.speed_mm_s,
+                ltype=ltype,
+                frequency=frequency,
+            )
+        )
+
+    def _run_vector(self, job: VectorJob, name: str, progress) -> None:
+        """A vector job, the way LDS sends one: a G-code file (``0x20``), then print start.
+
+        The file carries the outlines in device millimetres, ``nx``/``ny`` the bounding box's corner in
+        pixels at the layer's resolution, which is all print start learns of where the job is. Speed and
+        power come from print start as for a raster; the file's own ``F`` and ``S`` are overridden.
+        """
+        if not self.model.gcode_files:
+            raise ValueError(f"{self.profile.name} cannot run vector jobs; switch the layer to raster")
+        ltype, frequency = self._laser_settings(job.params.laser_nm, job.params.frequency_khz)
+        dpi = self.profile.nearest_dpi(job.params.dpi)
+        gcode = vector_gcode(([(p.x, p.y) for p in line] for line in job.polylines), depth=job.params.depth)
+        box = job.bounds
+        file_id = self.driver.upload_gcode(gcode, box.x, box.y, box.width, box.height, dpi, name, progress)
+        nx, ny = self.driver.gcode_origin(box.x, box.y, dpi)
+        self.driver.send(
+            print_start(
+                file_id=file_id,
+                power=job.params.power,
+                depth=job.params.depth,
+                nx=nx,
+                ny=ny,
                 times=job.params.passes,
                 speed=job.params.speed_mm_s,
                 ltype=ltype,

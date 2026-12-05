@@ -237,3 +237,15 @@ def test_a_layer_with_nothing_vectorial_makes_no_job(png_bytes):
     )
 
     assert build_vector_job(document, 0) is None
+
+
+def test_vector_paths_are_ordered_to_keep_jumps_short():
+    from pyrograph.job import order_groups
+
+    def line(x1, y1, x2, y2):
+        return [[Point(x1, y1), Point(x2, y2)]]
+
+    far, near = line(50, 0, 60, 0), line(10, 0, 1, 0)  # "near" is drawn away from the origin's side
+    ordered = order_groups([far, near])
+    # The near one first, entered from its close end; then the far one.
+    assert ordered == [[Point(1, 0), Point(10, 0)], [Point(50, 0), Point(60, 0)]]

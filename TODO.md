@@ -8,7 +8,8 @@
   while the raw path is refused, that is a real lead instead of a guess.
 - **The stuck state.** Once the device refused all file transfers for hours; only a power cycle helped. Cause
   unknown, never reproduced. Preview, `w_state 255`, BLE sessions and transport switching were all ruled out.
-- **Line/fill format (`0x40`)** — 6 bytes per line, undecoded. Needed for vector engraving instead of raster.
+- **Line/fill format (`0x40`)** — 6 bytes per line, undecoded. The LP2's way to vector jobs; the LP5 uses
+  G-code files (`0x20`) instead.
 - **`w_state` semantics** beyond "1 while engraving, 255 after a job, 0 on a fresh boot".
 - **Settings write (`0x06`)** is implemented from the LDS code but never sent to a device. Untested.
 - **Focus / Z-axis (`0x02` state 6, 11)** untested — moves hardware, so test with care.
@@ -42,7 +43,12 @@
 - Only LP2 and LP5 device data is present (`laserpecker.models`); LP3, LP4 and the rest of LDS' device table
   are not filled in.
 - LP5: whether the machine itself refuses to fire while it reports "not in a safe state" is untested.
-- LP5 vector jobs need the native `0x20` / `0x30` file formats, still undecoded (see the line/fill item above).
+- LP5 vector jobs go as G-code files (`0x20`), verified on the machine (2026-12-05). LDS itself sends
+  vectors to an LP5 as `0x30` point files (WebAssembly `svg_to_points_wasm`, undecoded) and uses `0x20`
+  for relief and metal cutting; `0x20` is the readable one. Not yet tried: the IR laser on a vector job,
+  hatched fills on the machine, large files.
+- The file-ID query lists no files on an LP5, before or after an acknowledged upload; on the LP2 it lists
+  them. Either the LP5 answers it differently or keeps no files.
 - **Material data, paper, 20 mm motif at 254 dpi:** power 15 / depth 30 leaves nothing at all; power 30 /
   depth 50 marks a filled area solidly, a 0.1 mm outline barely, a 0.3 mm outline clearly. No other
   material has been measured.

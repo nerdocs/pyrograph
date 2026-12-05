@@ -19,6 +19,7 @@ from dataclasses import replace
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
+    QCheckBox,
     QColorDialog,
     QComboBox,
     QDoubleSpinBox,
@@ -37,10 +38,12 @@ from PySide6.QtWidgets import (
 )
 
 from ..devices import DeviceProfile, LaserOption
+from ..job import wants_raster
 from ..document import (
     LAYER_COLOURS,
     AddLayer,
     Document,
+    ImageObject,
     Layer,
     MoveLayer,
     RemoveLayer,
@@ -126,6 +129,14 @@ class LayerPanel(QWidget):
         )
         self.hatch_angle = QDoubleSpinBox(minimum=-90.0, maximum=90.0, decimals=0, suffix="°")
         self.hatch_angle.setToolTip("Which way those lines run; zero is horizontal")
+        self.mode = QLabel()
+        self.mode.setWordWrap(True)
+        self.force_raster = QCheckBox("Force raster")
+        self.force_raster.setToolTip(
+            "Burn this layer as a bitmap, darkening pixels, instead of tracing its outlines and hatching "
+            "its fills. A layer holding an image is always raster."
+        )
+        self.force_raster.toggled.connect(lambda _on: self._apply_params())
         self.laser = QComboBox()
         self.laser.setToolTip("Which laser burns this layer")
         self.laser.currentIndexChanged.connect(self._laser_changed)
@@ -161,6 +172,8 @@ class LayerPanel(QWidget):
 
         form = QFormLayout()
         self._form = form
+        form.addRow("Engraved as", self.mode)
+        form.addRow("", self.force_raster)
         form.addRow("Laser", self.laser)
         form.addRow("Frequency", self.frequency)
         form.addRow("Power", self.power)
@@ -168,6 +181,7 @@ class LayerPanel(QWidget):
         form.addRow("Passes", self.passes)
         form.addRow("Speed", self.speed)
         form.addRow("Resolution", resolution)
+        self._resolution = resolution
         form.addRow("Line width", self.line_width)
         form.addRow("Fill spacing", self.hatch)
         form.addRow("Fill angle", self.hatch_angle)
@@ -198,7 +212,8 @@ class LayerPanel(QWidget):
         try:
             self._list.clear()
             for layer in self._document.layers:
-                item = QListWidgetItem(_swatch(layer.colour), f"{layer.name} ({len(layer.objects)})")
+                kind = "raster" if self.is_raster(layer) else "vector"
+                item = QListWidgetItem(_swatch(layer.colour), f"{layer.name} ({len(layer.objects)}) · {kind}")
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 item.setCheckState(Qt.CheckState.Checked if layer.visible else Qt.CheckState.Unchecked)
                 self._list.addItem(item)
@@ -365,7 +380,7 @@ class LayerPanel(QWidget):
         return self._list.currentRow()
 
     def _enable(self, on: bool) -> None:
-        for field in (*self._fields, self.laser, self.frequency):
+        for field in (*self._fields, self.laser, self.frequency, self.force_raster):
             field.setEnabled(on)
         for button, _dpi in self._presets:
             button.setEnabled(on)
@@ -385,6 +400,8 @@ class LayerPanel(QWidget):
         self.line_width.setValue(params.line_width_mm)
         self.hatch.setValue(params.hatch_mm)
         self.hatch_angle.setValue(params.hatch_angle)
+        self.force_raster.setChecked(params.force_raster)
+        self._update_mode_rows(self._document.layers[row])
         index = self.laser.findData(params.laser_nm)
         if index >= 0:
             self.laser.setCurrentIndex(index)
@@ -392,6 +409,38 @@ class LayerPanel(QWidget):
         self.frequency.setValue(params.frequency_khz)
         self._mark_preset(params.dpi)
         self._loading = False
+
+    # ------------------------------------------------------------------ raster or vector
+
+    def is_raster(self, layer) -> bool:
+        """How ``layer`` will burn on the connected machine; without one, as on a machine that does both."""
+        if self._machine is not None:
+            return self._machine.runs_raster(layer)
+        return wants_raster(layer)
+
+    def _mode_text(self, layer) -> str:
+        machine = self._machine
+        if machine is not None and not machine.paths:
+            return "Raster: this machine only engraves bitmaps"
+        if machine is not None and not machine.raster:
+            return "Vector: outlines traced, fills hatched (this machine has no raster mode)"
+        if layer.params.force_raster:
+            return "Raster: switched on below"
+        if any(isinstance(obj, ImageObject) for obj in layer.objects):
+            return "Raster: the layer holds an image"
+        return "Vector: outlines traced, fills hatched"
+
+    def _update_mode_rows(self, layer) -> None:
+        """Say how the layer burns and why, and show only the settings that mode uses: resolution and line
+        width for a bitmap, fill spacing and angle for traced outlines."""
+        raster = self.is_raster(layer)
+        self.mode.setText(self._mode_text(layer))
+        both = self._machine is None or (self._machine.paths and self._machine.raster)
+        self._form.setRowVisible(self.force_raster, both)
+        self._form.setRowVisible(self._resolution, raster)
+        self._form.setRowVisible(self.line_width, raster)
+        self._form.setRowVisible(self.hatch, not raster)
+        self._form.setRowVisible(self.hatch_angle, not raster)
 
     def _field_changed(self, _value) -> None:
         if not self._loading:
@@ -412,6 +461,7 @@ class LayerPanel(QWidget):
             line_width_mm=self.line_width.value(),
             hatch_mm=self.hatch.value(),
             hatch_angle=self.hatch_angle.value(),
+            force_raster=self.force_raster.isChecked(),
         )
         # Laser and frequency are only read where the machine offers them; otherwise the layer keeps
         # what it had, so connecting a one-laser machine does not quietly rewrite an LP5 document.

@@ -1392,3 +1392,40 @@ def test_typing_in_a_field_does_not_switch_tools(app, drawing, font_path):
     box.setFocus()
     QTest.keyClicks(box, "rl")
     assert drawing.canvas.tool.name == "select"
+
+
+# ---------------------------------------------------------------------- raster or vector
+
+
+def test_a_layer_says_how_it_will_burn_and_can_be_forced_to_raster(window):
+    from pyrograph.devices import LP5
+
+    window.layers.set_machine(LP5)
+    window.layers.add_layer()  # empty: traced
+    panel = window.layers
+    assert panel._list.item(1).text().endswith("· vector")
+    assert panel.mode.text().startswith("Vector")
+    assert panel._form.isRowVisible(panel.hatch) and not panel._form.isRowVisible(panel.line_width)
+
+    panel.force_raster.setChecked(True)
+    assert window.document.layers[1].params.force_raster
+    assert panel._list.item(1).text().endswith("· raster")
+    assert panel.mode.text() == "Raster: switched on below"
+    assert panel._form.isRowVisible(panel.line_width) and not panel._form.isRowVisible(panel.hatch)
+    window.undo()
+    assert not window.document.layers[1].params.force_raster
+
+
+def test_a_layer_with_an_image_is_raster_and_says_why(window):
+    from pyrograph.devices import LP5
+
+    window.layers.set_machine(LP5)  # the fixture's layer holds a bitmap
+    assert window.layers.mode.text() == "Raster: the layer holds an image"
+
+
+def test_a_raster_only_machine_hides_the_switch(window):
+    from pyrograph.devices import LP2
+
+    window.layers.set_machine(LP2)
+    assert not window.layers._form.isRowVisible(window.layers.force_raster)
+    assert window.layers.mode.text().startswith("Raster: this machine")

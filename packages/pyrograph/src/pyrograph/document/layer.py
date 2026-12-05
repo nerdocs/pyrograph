@@ -61,6 +61,15 @@ class LaserParams:
     hatch_angle: float = 0.0
     """Which way those lines run, in degrees. Zero is horizontal."""
 
+    force_raster: bool = False
+    """Burn this layer as a bitmap even on a machine that can follow vectors.
+
+    A layer is a vector job where the machine can run one: its outlines are traced and its filled shapes
+    hatched (:mod:`pyrograph.hatch`). A layer holding an image is a raster job anyway, since a bitmap has
+    no outline to follow; this switch makes one of shapes and text a raster job too, darkening pixels the
+    way the vendor software fills an area.
+    """
+
 
 LAYER_COLOURS = ("#101010", "#e03131", "#2f9e44", "#f08c00", "#9c36b5", "#0c8599", "#c2255c", "#5c940d")
 """What new layers are drawn in, in order. The first is the ink every layer was drawn in before layers had

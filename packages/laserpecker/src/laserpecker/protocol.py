@@ -333,6 +333,37 @@ def raster_header(
     return bytes(h)
 
 
+def gcode_header(
+    file_id: int,
+    width: int,
+    height: int,
+    nx: int,
+    ny: int,
+    dpi: int,
+    lines: int,
+    name: str = "",
+) -> bytes:
+    """The 64-byte header that precedes an uploaded G-code file (LDS ``genGcodeDataCommand``).
+
+    ``width``, ``height``, ``nx`` and ``ny`` are the job's bounding box in pixels at ``dpi``, the same
+    arithmetic as a raster's. The G-code itself carries millimetres; this box is what print start and the
+    device's own bookkeeping see. ``lines`` is the number of lines the way LDS counts them, newline-separated
+    parts including an empty last one.
+    """
+    h = bytearray(64)
+    h[0] = DataTag.GCODE
+    struct.pack_into(">H", h, 1, width)
+    struct.pack_into(">H", h, 3, height)
+    struct.pack_into(">I", h, 5, file_id)
+    struct.pack_into(">I", h, 9, lines)
+    struct.pack_into(">H", h, 13, nx)
+    struct.pack_into(">H", h, 15, ny)
+    struct.pack_into(">H", h, 17, int(dpi))
+    encoded = name.encode("utf-8")[:29]
+    h[34 : 34 + len(encoded)] = encoded
+    return bytes(h)
+
+
 # --------------------------------------------------------------------------- replies
 
 

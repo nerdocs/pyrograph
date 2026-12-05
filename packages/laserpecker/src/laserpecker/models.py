@@ -74,6 +74,12 @@ class Model:
     that are fine. Free-mode handling follows the same flag. Set it for a model once its meaning has been
     checked on one."""
 
+    gcode_files: bool = False
+    """Runs uploaded G-code files (header tag ``0x20``): vector jobs, each line a move of the galvo.
+
+    LDS uses these on an LP5 for relief and metal cutting, and for every vector job on firmware without
+    its newer ``0x30`` point format. Set once a model has run one."""
+
     @property
     def has_frequency(self) -> bool:
         """Some laser on this model takes a pulse frequency (LDS ``hasFrequency``)."""
@@ -133,6 +139,7 @@ LP5 = Model(
     lasers=(LaserSource(0, 450, 20), LaserSource(1, 1064, 20, frequency_khz=(26, 60))),
     packed_rasters=True,
     safety_interlock=True,
+    gcode_files=True,
 )
 
 #: What print start's frequency byte carries when the laser takes none — LDS' default.

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 
 from . import models
 from . import protocol as p
+from .gcode import file_id_for_gcode, line_count
 from .imaging import Raster, file_id_for_raster, image_to_raster
 from .imaging import packed as to_packed
 from .transport import SerialTransport, Transport, TransportError, write_bulk
@@ -187,18 +189,6 @@ class LaserPecker:
         nx = max(0, int(x_mm * scale))
         ny = max(0, int(y_mm * scale))
         file_id = file_id_for_raster(raster, nx, ny, px, dpi)
-
-        self.request(p.stop())
-
-        reply = self.request(p.open_file_transfer(len(raster.payload)), timeout=60.0)
-        if reply[3] != p.Func.FILE or p.parse_file_status(reply) != 1:
-            # A 0xFF frame instead of 0x05 means the device is stuck; only a power cycle is
-            # known to clear it (docs/protocol.md, "stuck refusing all file transfers").
-            raise TransportError(
-                f"device refused the file transfer (reply {reply.hex()}); "
-                "power-cycle the device and try again"
-            )
-
         header = p.raster_header(
             file_id=file_id,
             width=raster.width,
@@ -210,8 +200,64 @@ class LaserPecker:
             name=name,
             packed=raster.packed,
         )
+        self._upload(header, raster.payload, progress)
+        return file_id
+
+    def upload_gcode(
+        self,
+        gcode: str,
+        x_mm: float,
+        y_mm: float,
+        width_mm: float,
+        height_mm: float,
+        dpi: float,
+        name: str = "",
+        progress=None,
+    ) -> int:
+        """Push a G-code file for a vector job (header tag ``0x20``), the way LDS' ``sendGcodeFile`` does.
+
+        The box is the job's bounding box in device millimetres. It goes into the header in pixels at
+        ``dpi``, as LDS computes it (origin rounded down, size rounded up); print start must then be given
+        the same ``nx``/``ny`` (:meth:`gcode_origin`). Returns the file ID to start the print with.
+        """
+        nx, ny = self.gcode_origin(x_mm, y_mm, dpi)
+        scale = dpi / 25.4
+        payload = gcode.encode("utf-8")
+        file_id = file_id_for_gcode(payload, nx, ny, dpi)
+        header = p.gcode_header(
+            file_id=file_id,
+            width=math.ceil(width_mm * scale),
+            height=math.ceil(height_mm * scale),
+            nx=nx,
+            ny=ny,
+            dpi=int(dpi),
+            lines=line_count(gcode),
+            name=name,
+        )
+        self._upload(header, payload, progress)
+        return file_id
+
+    @staticmethod
+    def gcode_origin(x_mm: float, y_mm: float, dpi: float) -> tuple[int, int]:
+        """A vector job's origin in pixels at ``dpi``, as LDS' ``getBound`` rounds it."""
+        scale = dpi / 25.4
+        return max(0, math.floor(x_mm * scale)), max(0, math.floor(y_mm * scale))
+
+    def _upload(self, header: bytes, payload: bytes, progress=None) -> None:
+        """The transfer every upload shares: stop, announce the length, header, payload, acknowledgement."""
+        self.request(p.stop())
+
+        reply = self.request(p.open_file_transfer(len(payload)), timeout=60.0)
+        if reply[3] != p.Func.FILE or p.parse_file_status(reply) != 1:
+            # A 0xFF frame instead of 0x05 means the device is stuck; only a power cycle is
+            # known to clear it (docs/protocol.md, "stuck refusing all file transfers").
+            raise TransportError(
+                f"device refused the file transfer (reply {reply.hex()}); "
+                "power-cycle the device and try again"
+            )
+
         self.transport.write(header)
-        write_bulk(self.transport, raster.payload, progress)
+        write_bulk(self.transport, payload, progress)
 
         # Do not send an exit here. The Android app does close its transfers with 0xFF, but that is
         # part of its packet protocol (0xD0); on this raw-upload path it makes the device discard the
@@ -219,7 +265,6 @@ class LaserPecker:
         reply = self.transport.read_frame(timeout=60.0)
         if reply is None or p.parse_file_status(reply) != 1:
             raise TransportError("device did not acknowledge the upload")
-        return file_id
 
     def engrave_image(
         self,

@@ -18,7 +18,7 @@ from enum import Enum
 from typing import Protocol
 
 from ..document import Rect
-from ..job import RasterJob
+from ..job import RasterJob, wants_raster
 
 
 class DeviceState(Enum):
@@ -126,6 +126,19 @@ class DeviceProfile:
 
     def laser(self, wavelength_nm: int) -> LaserOption | None:
         return next((laser for laser in self.lasers if laser.wavelength_nm == wavelength_nm), None)
+
+    def runs_raster(self, layer) -> bool:
+        """Whether this machine burns ``layer`` as a bitmap rather than by following its outlines.
+
+        A machine with only one way decides for itself: an LP2 rasterises everything, a galvo traces
+        everything. One with both traces a layer unless it holds an image or has been switched to raster
+        (:func:`~pyrograph.job.wants_raster`).
+        """
+        if not self.paths:
+            return True
+        if not self.raster:
+            return False
+        return wants_raster(layer)
 
     def nearest_dpi(self, dpi: float) -> float:
         """The supported resolution closest to ``dpi`` — a layer may ask for anything.
