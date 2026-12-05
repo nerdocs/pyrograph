@@ -110,8 +110,7 @@
 - **Import replaces the document** instead of merging into the open one. Also drops the undo history.
 - Objects are drawn but not listed; there is no object tree next to the layer list, and an object's name
   is only visible in the file.
-- No layer management: layers cannot be added, renamed, reordered or deleted, and objects cannot be
-  moved between them, so `MoveObject` has no GUI at all.
+- Objects cannot be moved between layers from the window, so `MoveObject` has no GUI at all.
 - No properties panel: an object's exact position and size can only be dragged, not typed in.
 - Frame runs at power 1, hard-coded, and always traces the whole document, never the selection.
 - No focus/Z control, no rotary UI, no device settings dialog — the declarative settings from

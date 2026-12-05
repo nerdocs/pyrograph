@@ -6,6 +6,9 @@ writes to the document.
 
 Edits are applied on ``editingFinished`` rather than on every keystroke, so typing "60" into a spin box
 leaves one undo step behind instead of two.
+
+The layer list is also the job: engraving burns every visible layer in order, top of the list first, each
+as its own run on the machine. Reordering the list reorders the job.
 """
 
 from __future__ import annotations
@@ -13,14 +16,19 @@ from __future__ import annotations
 from dataclasses import replace
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
+    QColorDialog,
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
+    QInputDialog,
+    QLabel,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QSpinBox,
     QToolButton,
     QVBoxLayout,
@@ -28,7 +36,26 @@ from PySide6.QtWidgets import (
 )
 
 from ..devices import DeviceProfile, LaserOption
-from ..document import Document, SetLayerParams, SetLayerVisible, UndoStack
+from ..document import (
+    LAYER_COLOURS,
+    AddLayer,
+    Document,
+    Layer,
+    MoveLayer,
+    RemoveLayer,
+    SetLayerFields,
+    SetLayerParams,
+    SetLayerVisible,
+    UndoStack,
+)
+
+SWATCH_PX = 12
+
+
+def _swatch(colour: str) -> QIcon:
+    pixmap = QPixmap(SWATCH_PX, SWATCH_PX)
+    pixmap.fill(QColor(colour))
+    return QIcon(pixmap)
 
 
 class LayerPanel(QWidget):
@@ -50,6 +77,36 @@ class LayerPanel(QWidget):
         self._list.currentRowChanged.connect(self._show_params)
         self._list.currentRowChanged.connect(self.current_changed)
         self._list.itemChanged.connect(self._toggle_visible)
+        self._list.itemDoubleClicked.connect(lambda _item: self.rename_layer())
+        self._list.setToolTip("Layers burn from the top of the list down. Double-click to rename.")
+
+        def button(text: str, tip: str, slot) -> QToolButton:
+            widget = QToolButton(text=text, autoRaise=True)
+            widget.setToolTip(tip)
+            widget.clicked.connect(lambda _checked=False: slot())
+            return widget
+
+        self.add_button = button("+", "Add a layer below the selected one", self.add_layer)
+        self.remove_button = button("−", "Delete the selected layer and everything on it", self.remove_layer)
+        self.up_button = button("▲", "Burn this layer earlier", lambda: self.move_layer(-1))
+        self.down_button = button("▼", "Burn this layer later", lambda: self.move_layer(1))
+        self.rename_button = button("Rename", "Rename the selected layer", self.rename_layer)
+        self.colour_button = button("Colour", "The colour the layer is drawn in on the canvas", self.pick_colour)
+        buttons = QHBoxLayout()
+        buttons.setContentsMargins(0, 0, 0, 0)
+        buttons.setSpacing(2)
+        for widget in (
+            self.add_button,
+            self.remove_button,
+            self.up_button,
+            self.down_button,
+            self.rename_button,
+            self.colour_button,
+        ):
+            buttons.addWidget(widget)
+        buttons.addStretch()
+        order = QLabel("Burns top to bottom")
+        order.setEnabled(False)  # a hint, drawn greyed out
 
         self.power = QSpinBox(minimum=1, maximum=100, suffix=" %")
         self.depth = QSpinBox(minimum=1, maximum=100)
@@ -112,7 +169,9 @@ class LayerPanel(QWidget):
         box.setLayout(form)
 
         layout = QVBoxLayout(self)
+        layout.addWidget(order)
         layout.addWidget(self._list)
+        layout.addLayout(buttons)
         layout.addWidget(box)
         self._enable(False)
         self._update_laser_rows()
@@ -127,15 +186,117 @@ class LayerPanel(QWidget):
         if self._document is None:
             return
         row = self._list.currentRow()
-        self._loading = True
-        self._list.clear()
-        for layer in self._document.layers:
-            item = QListWidgetItem(f"{layer.name} ({len(layer.objects)})")
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(Qt.CheckState.Checked if layer.visible else Qt.CheckState.Unchecked)
-            self._list.addItem(item)
-        self._loading = False
-        self._list.setCurrentRow(min(max(row, 0), self._list.count() - 1))
+        # Silenced while rebuilding: clearing the list walks the current row across items that are about
+        # to go, and announcing those rows would show the parameters of a layer that no longer exists.
+        self._list.blockSignals(True)
+        try:
+            self._list.clear()
+            for layer in self._document.layers:
+                item = QListWidgetItem(_swatch(layer.colour), f"{layer.name} ({len(layer.objects)})")
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(Qt.CheckState.Checked if layer.visible else Qt.CheckState.Unchecked)
+                self._list.addItem(item)
+            row = min(max(row, 0), self._list.count() - 1)
+            self._list.setCurrentRow(row)
+        finally:
+            self._list.blockSignals(False)
+        self._show_params(row)
+        self.current_changed.emit(row)
+
+    # ------------------------------------------------------------------ the layer stack
+
+    def _update_buttons(self) -> None:
+        row, count = self.current_index, self._list.count()
+        self.add_button.setEnabled(self._document is not None)
+        self.remove_button.setEnabled(row >= 0 and count > 1)
+        self.up_button.setEnabled(row > 0)
+        self.down_button.setEnabled(0 <= row < count - 1)
+        self.rename_button.setEnabled(row >= 0)
+        self.colour_button.setEnabled(row >= 0)
+
+    def _execute(self, command, select: int | None = None) -> None:
+        self._undo.execute(command)
+        self.changed.emit()  # the window redraws and reloads this list
+        if select is not None:
+            self.reload()  # harmless if the window already did; needed when nobody listens
+            self._list.setCurrentRow(select)
+
+    def _new_name(self) -> str:
+        taken = {layer.name for layer in self._document.layers}
+        number = len(self._document.layers) + 1
+        while f"Layer {number}" in taken:
+            number += 1
+        return f"Layer {number}"
+
+    def add_layer(self) -> None:
+        """A new, empty layer below the selected one, with the selected layer's settings.
+
+        Copying the settings rather than starting from defaults is what a second layer is usually for: the
+        same laser with one value changed.
+        """
+        if self._document is None:
+            return
+        row = self.current_index
+        params = replace(self._document.layers[row].params) if row >= 0 else None
+        used = {layer.colour for layer in self._document.layers}
+        colour = next((c for c in LAYER_COLOURS if c not in used), LAYER_COLOURS[len(used) % len(LAYER_COLOURS)])
+        layer = Layer(name=self._new_name(), colour=colour)
+        if params is not None:
+            layer.params = params
+        index = row + 1 if row >= 0 else len(self._document.layers)
+        self._execute(AddLayer(layer, index), select=index)
+
+    def remove_layer(self, confirm: bool = True) -> None:
+        """Delete the selected layer. One holding objects is asked about first, although undo brings it back."""
+        row = self.current_index
+        if self._document is None or row < 0 or len(self._document.layers) <= 1:
+            return
+        layer = self._document.layers[row]
+        if confirm and layer.objects:
+            answer = QMessageBox.question(
+                self,
+                "Delete layer",
+                f"Delete {layer.name!r} and the {len(layer.objects)} object(s) on it?",
+            )
+            if answer is not QMessageBox.StandardButton.Yes:
+                return
+        self._execute(RemoveLayer(row), select=min(row, len(self._document.layers) - 2))
+
+    def move_layer(self, step: int) -> None:
+        """Move the selected layer ``step`` places down the list (negative: up), and keep it selected."""
+        row = self.current_index
+        target = row + step
+        if self._document is None or row < 0 or not 0 <= target < len(self._document.layers):
+            return
+        self._execute(MoveLayer(row, target), select=target)
+
+    def rename_layer(self, name: str | None = None) -> None:
+        """Rename the selected layer; without ``name``, ask for one."""
+        row = self.current_index
+        if self._document is None or row < 0:
+            return
+        current = self._document.layers[row].name
+        if name is None:
+            name, ok = QInputDialog.getText(self, "Rename layer", "Name", text=current)
+            if not ok:
+                return
+        name = name.strip()
+        if name and name != current:
+            self._execute(SetLayerFields(row, {"name": name}), select=row)
+
+    def pick_colour(self, colour: str | None = None) -> None:
+        """Change the colour the selected layer is drawn in; without ``colour``, ask for one."""
+        row = self.current_index
+        if self._document is None or row < 0:
+            return
+        current = self._document.layers[row].colour
+        if colour is None:
+            chosen = QColorDialog.getColor(QColor(current), self, "Layer colour")
+            if not chosen.isValid():
+                return
+            colour = chosen.name()
+        if colour != current:
+            self._execute(SetLayerFields(row, {"colour": colour}), select=row)
 
     def set_machine(self, profile: DeviceProfile | None) -> None:
         """Offer what the connected machine can do: its lasers, and its named resolutions as presets.
@@ -205,6 +366,7 @@ class LayerPanel(QWidget):
 
     def _show_params(self, row: int) -> None:
         self._enable(row >= 0)
+        self._update_buttons()
         if self._document is None or row < 0:
             return
         params = self._document.layers[row].params

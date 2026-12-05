@@ -1057,3 +1057,59 @@ def test_falling_asleep_mid_job_reads_as_interrupted_not_finished(app, png_bytes
     document = Document(layers=[Layer(objects=[ImageObject(data=png_bytes, width_mm=10.0, height_mm=10.0)])])
     worker.engrave(document, "test")
     assert any("interrupted" in text for text in said), said
+
+
+# ---------------------------------------------------------------------- layer management
+
+
+def _layer_names(window) -> list[str]:
+    return [layer.name for layer in window.document.layers]
+
+
+def test_a_new_layer_copies_the_selected_layers_settings_and_takes_new_objects(window):
+    window.layers.power.setValue(33)
+    window.layers._apply_params()
+    window.layers.add_layer()
+
+    assert _layer_names(window) == ["Layer", "Layer 2"]
+    assert window.document.layers[1].params.power == 33
+    assert window.document.layers[1].colour != window.document.layers[0].colour
+    assert window.layers.current_index == 1
+    assert window.canvas.target_layer == 1  # what is drawn next goes into the new layer
+    window.undo()
+    assert _layer_names(window) == ["Layer"]
+
+
+def test_layers_reorder_rename_and_recolour_through_undo(window):
+    window.layers.add_layer()
+    window.layers.rename_layer("Outline")
+    window.layers.move_layer(-1)
+    assert _layer_names(window) == ["Outline", "Layer"]
+    assert window.layers.current_index == 0  # the moved layer stays selected
+    assert not window.layers.up_button.isEnabled()
+
+    window.layers.pick_colour("#9c36b5")
+    assert window.document.layers[0].colour == "#9c36b5"
+    for _ in range(3):
+        window.undo()
+    assert _layer_names(window) == ["Layer", "Layer 2"]
+
+
+def test_deleting_a_layer_takes_its_objects_and_the_last_one_stays(window):
+    assert not window.layers.remove_button.isEnabled()  # only one layer
+    window.layers.remove_layer(confirm=False)
+    assert len(window.document.layers) == 1
+
+    window.layers.add_layer()
+    window.layers._list.setCurrentRow(0)
+    window.layers.remove_layer(confirm=False)
+    assert _layer_names(window) == ["Layer 2"]
+    assert not list(window.document.objects())
+    window.undo()
+    assert len(list(window.document.objects())) == 2
+
+
+def test_objects_are_drawn_in_their_layers_colour(window):
+    window.layers.pick_colour("#2f9e44")
+    path_item = next(i for i in window.canvas.scene().items() if i.data(0) and hasattr(i, "pen"))
+    assert path_item.pen().color().name() == "#2f9e44"

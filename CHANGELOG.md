@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Layer management: add, delete, reorder, rename and recolour layers in the layer panel, all undoable. The
+  list is the job, burned top to bottom; a new layer copies the selected layer's settings. Each layer has a
+  colour the canvas draws its objects in (saved in `project.json`; the SVG stays black).
+
 ## 0.2.0 — 2026-12-06
 
 - LaserPecker 5 support, verified on an LP5 (firmware 8.0.0): the model is read from the firmware version

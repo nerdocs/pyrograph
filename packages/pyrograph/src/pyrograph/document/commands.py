@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 from .document import Document
 from .geometry import Transform
-from .layer import LaserParams
+from .layer import LaserParams, Layer
 from .objects import DocumentObject
 
 
@@ -222,3 +222,83 @@ class SetLayerParams(Command):
     def undo(self, document: Document) -> None:
         document.layers[self.layer_index].params = self._previous
 
+
+@dataclass
+class AddLayer(Command):
+    """Insert a layer, at the end of the stack unless ``index`` says otherwise.
+
+    The end is the last layer to burn: engraving runs the layers in order, first to last.
+    """
+
+    layer: Layer
+    index: int | None = None
+
+    def do(self, document: Document) -> None:
+        if self.index is None:
+            self.index = len(document.layers)
+        document.layers.insert(self.index, self.layer)
+
+    def undo(self, document: Document) -> None:
+        document.layers.pop(self.index)
+
+
+@dataclass
+class RemoveLayer(Command):
+    """Delete a layer together with its objects.
+
+    The last layer cannot go: every new object is put into a layer, and a document without one would
+    have nowhere to put it.
+    """
+
+    layer_index: int
+    _layer: Layer | None = field(default=None, init=False)
+
+    def do(self, document: Document) -> None:
+        if len(document.layers) <= 1:
+            raise ValueError("a document keeps at least one layer")
+        self._layer = document.layers.pop(self.layer_index)
+
+    def undo(self, document: Document) -> None:
+        document.layers.insert(self.layer_index, self._layer)
+
+
+@dataclass
+class MoveLayer(Command):
+    """Move a layer to another place in the stack, which changes when it burns and what it is drawn over."""
+
+    from_index: int
+    to_index: int
+
+    def do(self, document: Document) -> None:
+        document.layers.insert(self.to_index, document.layers.pop(self.from_index))
+
+    def undo(self, document: Document) -> None:
+        document.layers.insert(self.from_index, document.layers.pop(self.to_index))
+
+
+def _swap_fields(target, fields: dict) -> dict:
+    """Set the given attributes on ``target`` and return what they were. Unknown names are an error:
+    a misspelt field would otherwise become a new attribute that nothing ever reads."""
+    previous = {}
+    for name, value in fields.items():
+        if not hasattr(target, name):
+            raise AttributeError(f"{type(target).__name__} has no field {name!r}")
+        previous[name] = getattr(target, name)
+        setattr(target, name, value)
+    return previous
+
+
+@dataclass
+class SetLayerFields(Command):
+    """Change a layer's name or colour. Its parameters have :class:`SetLayerParams`, its visibility
+    :class:`SetLayerVisible`."""
+
+    layer_index: int
+    fields: dict
+    _previous: dict = field(default_factory=dict, init=False)
+
+    def do(self, document: Document) -> None:
+        self._previous = _swap_fields(document.layers[self.layer_index], self.fields)
+
+    def undo(self, document: Document) -> None:
+        _swap_fields(document.layers[self.layer_index], self._previous)

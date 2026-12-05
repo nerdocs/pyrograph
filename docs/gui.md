@@ -30,7 +30,7 @@ Qt Widgets (PySide6), started with `pyrograph-gui [file.pyg]`.
 | `gui/canvas.py` | The work area as a `QGraphicsScene`, the selection, snapping |
 | `gui/tools.py` | What a press and a drag mean — one class per mouse mode |
 | `gui/rulers.py` | Millimetre scales, and the widget that puts them around the canvas |
-| `gui/layers.py` | Layer stack and the laser parameters of the selected layer |
+| `gui/layers.py` | Layer stack (add, delete, reorder, rename, colour) and the laser parameters of the selected layer |
 | `gui/device.py` | Connecting, framing, engraving — on a worker thread |
 | `gui/arrange.py` | Align, distribute, mirror, rotate, array — each returns a command |
 | `gui/dialogs.py` | Text, QR code, barcode, array |

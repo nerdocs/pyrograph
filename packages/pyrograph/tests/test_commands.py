@@ -117,3 +117,34 @@ def test_a_clone_is_a_copy_under_a_new_id(sample_objects):
     clone.path.segments.clear()
     assert original.path.segments  # deep, not shared
 
+
+def test_layers_can_be_added_removed_moved_and_renamed_and_all_undone(tmp_path, sample_objects):
+    from pyrograph.document import AddLayer, MoveLayer, RemoveLayer, SetLayerFields
+
+    document = Document(layers=[Layer(name="a", objects=list(sample_objects)), Layer(name="b")])
+    before = _serialised(document, tmp_path, "before.pyg")
+    stack = UndoStack(document)
+
+    stack.execute(AddLayer(Layer(name="c"), index=1))
+    assert [layer.name for layer in document.layers] == ["a", "c", "b"]
+    stack.execute(MoveLayer(0, 2))
+    assert [layer.name for layer in document.layers] == ["c", "b", "a"]
+    stack.execute(SetLayerFields(2, {"name": "renamed", "colour": "#e03131"}))
+    assert document.layers[2].name == "renamed"
+    stack.execute(RemoveLayer(2))
+    assert [layer.name for layer in document.layers] == ["c", "b"]
+
+    for _ in range(4):
+        stack.undo()
+    assert _serialised(document, tmp_path, "after.pyg") == before
+
+
+def test_the_last_layer_cannot_be_removed():
+    import pytest
+
+    from pyrograph.document import RemoveLayer
+
+    document = Document()
+    with pytest.raises(ValueError):
+        UndoStack(document).execute(RemoveLayer(0))
+    assert len(document.layers) == 1
