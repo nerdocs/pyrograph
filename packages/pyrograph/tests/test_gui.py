@@ -1633,3 +1633,27 @@ def test_a_three_pass_job_counts_its_passes_and_the_bar_only_goes_up(app, png_by
     assert {"engraving logo, pass 1 of 3", "engraving logo, pass 2 of 3", "engraving logo, pass 3 of 3"} <= labels
     percents = [percent for _, percent in burning]
     assert percents == sorted(percents), percents
+
+
+@pytest.mark.parametrize("start", ["fitted", "zoomed in"])
+def test_the_wheel_zooms_around_the_pointer(app, drawing, start):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QWheelEvent
+
+    view = drawing.canvas
+    view.fit()
+    if start == "zoomed in":
+        view.scale(4, 4)
+    app.processEvents()
+    before_scale = view.transform().m11()
+    at = QPoint(view.viewport().width() // 3, view.viewport().height() // 3)
+    under = view.mapToScene(at)
+    for _ in range(3):
+        event = QWheelEvent(
+            QPointF(at), QPointF(view.viewport().mapToGlobal(at)), QPoint(), QPoint(0, 120),
+            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False,
+        )
+        view.wheelEvent(event)
+    after = view.mapToScene(at)
+    assert view.transform().m11() > before_scale * 1.5  # it did zoom
+    assert (after.x(), after.y()) == pytest.approx((under.x(), under.y()), abs=0.5)

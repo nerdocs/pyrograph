@@ -191,14 +191,18 @@ class CanvasView(QGraphicsView):
                 self._draw_object(obj, layer.params.line_width_mm, QColor(layer.colour))
                 self._mark_off_bed(obj.bounds())
         self.selection = [object_id for object_id in self.selection if object_id in live]
-        margin = max(self.bed.width, self.bed.height) * 0.05
-        scene.setSceneRect(scene.itemsBoundingRect().adjusted(-margin, -margin, margin, margin))
+        # Room around the bed, a bed's size on every side: the view can only scroll as far as the scene
+        # reaches, and zooming around the pointer needs to scroll, even from a view fitted to the bed.
+        room = max(self.bed.width, self.bed.height)
+        scene.setSceneRect(scene.itemsBoundingRect().adjusted(-room, -room, room, room))
         self._update_overlay()
 
     def fit(self) -> None:
-        """Scale so that the whole work area is visible."""
+        """Scale so that the whole work area is visible, with a small margin."""
         if self._document is not None:
-            self.fitInView(self.scene().sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+            margin = max(self.bed.width, self.bed.height) * 0.05
+            bed = QRectF(self.bed.x, self.bed.y, self.bed.width, self.bed.height)
+            self.fitInView(bed.adjusted(-margin, -margin, margin, margin), Qt.AspectRatioMode.KeepAspectRatio)
             self.view_changed.emit()
 
     def _draw_bed(self) -> None:
@@ -580,12 +584,29 @@ class CanvasView(QGraphicsView):
             super().keyPressEvent(event)
 
     def wheelEvent(self, event) -> None:
-        """Zoom on the wheel; panning is a middle drag, the pan tool's or the scrollbars' job."""
+        """Zoom on the wheel, keeping the point under the pointer where it is; panning is a middle drag,
+        the pan tool's or the scrollbars' job.
+
+        Done by hand rather than with Qt's ``AnchorUnderMouse``: that anchor uses the last position Qt's
+        own mouse handling saw, and the tools take the mouse moves before Qt does, so it zoomed around a
+        stale point, usually a corner of the view.
+        """
         factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
         scale = self.transform().m11() * factor
-        if 0.05 < scale < 200:
-            self.scale(factor, factor)
-            self.view_changed.emit()
+        if not 0.05 < scale < 200:
+            return
+        at = event.position().toPoint()
+        under = self.mapToScene(at)
+        anchor = self.transformationAnchor()
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
+        self.scale(factor, factor)
+        self.setTransformationAnchor(anchor)
+        # Scroll so the same point of the drawing is back under the pointer. Where the view cannot scroll
+        # that far (zoomed out past the drawing's edge), Qt centres it instead.
+        moved = self.mapFromScene(under) - at
+        self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() + moved.x())
+        self.verticalScrollBar().setValue(self.verticalScrollBar().value() + moved.y())
+        self.view_changed.emit()
 
     def scrollContentsBy(self, dx: int, dy: int) -> None:
         super().scrollContentsBy(dx, dy)

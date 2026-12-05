@@ -52,6 +52,10 @@
 - Vector jobs always send their header at 1K (254 dpi). A layer switched back from raster kept its raster
   resolution, hidden on a vector layer, and an LP5 given the same job with an 8K (1270 dpi) header ran
   its passes without firing at all. Confirmed on the machine both ways.
+- The wheel zooms around the pointer. It used Qt's anchor, which tracks the mouse only through Qt's own
+  handling, which the tools bypass, so it zoomed around a stale point, usually a corner. The canvas now
+  extends a bed's size beyond the bed so the view can always scroll to keep the pointer's spot in place,
+  and Fit to window fits the bed itself.
 
 ## 0.2.0 — 2026-12-06
 

@@ -69,7 +69,8 @@ the tool's initial for the rest (polyGon, since P is taken). They are plain lett
 no text field has the keyboard: typing "r" into the text box types an r.
 
 A middle-button drag pans the view in every tool and leaves the tool alone, so a half-drawn polyline keeps
-its points. The wheel zooms.
+its points. The wheel zooms around the pointer, keeping the point under it in place; the canvas reaches a
+bed's size beyond the bed on every side so there is always room to scroll for that.
 
 With "Lock proportions" ticked in the properties panel (the default), the scale handles keep the
 selection's proportions, edge handles included; Shift while dragging a handle does the opposite for that
