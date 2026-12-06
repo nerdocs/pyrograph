@@ -83,7 +83,7 @@
 - Fixed: SVG arc flags written without a separator (`a5 5 0 0130 0`) made the import fail.
 - LaserPecker 5 support, verified on an LP5 (firmware 8.0.0): the model is read from the firmware version
   and sets the work area (160 × 160 mm, best area 120 × 160 outlined), resolutions and lasers, from LDS'
-  device table. Connecting sizes the work area to the machine; an unknown model falls back to the LP2 and says so.
+  device table. An unknown model falls back to the LP2 and says so.
 - Laser and pulse frequency per layer: 450 nm or 1064 nm on the LP5, 26–60 kHz for the 1064 nm laser, sent
   the way LDS sends them; a laser or frequency the machine lacks is refused before anything is uploaded.
 - Resolution presets (1K / 2K / 4K / 8K) beside the DPI field, from the machine's own names.
@@ -100,5 +100,7 @@
 - An LP5 on standby (long press of its pause button) shows as "asleep" instead of idle: it ignores commands,
   so Frame and Engrave are off until it is woken on the machine, and a job it falls asleep in is reported
   as interrupted. No command found wakes it.
-- Laser parameters a version does not know are ignored when a `.pyg` is opened, so files from newer
-  versions still open. (Versions before this one refuse files that carry the new laser fields.)
+- Laser parameters a version does not know are left out when a `.pyg` opens, and named in a warning.
+- The bed belongs to the machine, not the document: connecting changes nothing; objects off the bed are refused.
+- `laserpecker` driver identifies its model itself; CLI takes `--resolution 1K` (and `dither --model`), not `--px`.
+- Free mode is read again before every job, not only on connecting.

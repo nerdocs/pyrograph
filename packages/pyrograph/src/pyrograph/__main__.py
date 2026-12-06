@@ -72,7 +72,9 @@ def cmd_import(args) -> int:
     result = import_svg(args.input)
     save_pyg(result.document, args.output)
     objects = sum(len(layer.objects) for layer in result.document.layers)
-    print(f"{args.output}: {objects} objects, {result.document.width_mm}x{result.document.height_mm} mm")
+    box = result.document.bounds(hidden=True)
+    extent = f", {box.width:.1f}x{box.height:.1f} mm at ({box.x:.1f}, {box.y:.1f})" if box else ""
+    print(f"{args.output}: {objects} objects{extent}")
     if result.skipped:
         print(f"skipped, not understood: {', '.join(result.skipped)}", file=sys.stderr)
     return 0
@@ -88,8 +90,16 @@ def cmd_info(args) -> int:
     return 0
 
 
+def _load(path: str):
+    """Open a document, saying which of its laser parameters this version leaves out."""
+    result = load_pyg(path)
+    if result.ignored:
+        print(f"{path}: parameters this version does not know, ignored: {', '.join(result.ignored)}", file=sys.stderr)
+    return result.document
+
+
 def cmd_frame(args) -> int:
-    document = load_pyg(args.file)
+    document = _load(args.file)
     bounds = document.bounds()
     if bounds is None:
         raise SystemExit("nothing to frame — the document is empty")
@@ -101,8 +111,12 @@ def cmd_frame(args) -> int:
 
 
 def cmd_engrave(args) -> int:
-    document = load_pyg(args.file)
+    document = _load(args.file)
     device = _open_device(args)
+    problem = device.profile.outside(document.bounds())
+    if problem:
+        device.close()
+        raise SystemExit(f"not engraving: {problem}")
     for index, layer in enumerate(document.layers):
         if not layer.visible:
             continue

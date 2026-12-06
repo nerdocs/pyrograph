@@ -222,22 +222,3 @@ class SetLayerParams(Command):
     def undo(self, document: Document) -> None:
         document.layers[self.layer_index].params = self._previous
 
-
-@dataclass
-class SetWorkArea(Command):
-    """Resize the work area — to the bed of the machine that was just connected, say.
-
-    Objects keep their coordinates: on a LaserPecker those are the machine's own millimetres from the
-    top-left corner, so a motif stays where it will burn and only the bed around it changes.
-    """
-
-    width_mm: float
-    height_mm: float
-    _previous: tuple[float, float] | None = field(default=None, init=False)
-
-    def do(self, document: Document) -> None:
-        self._previous = (document.width_mm, document.height_mm)
-        document.width_mm, document.height_mm = self.width_mm, self.height_mm
-
-    def undo(self, document: Document) -> None:
-        document.width_mm, document.height_mm = self._previous

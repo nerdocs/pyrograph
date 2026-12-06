@@ -33,6 +33,9 @@ class LaserSource:
 @dataclass(frozen=True)
 class Model:
     name: str
+    key: str
+    """Short name for the command line: ``lp2``, ``lp5``."""
+
     versions: tuple[tuple[int, int], ...]
     """Inclusive ``SW_Version`` ranges."""
 
@@ -82,6 +85,23 @@ class Model:
     def matches(self, sw_version: int) -> bool:
         return any(lo <= sw_version <= hi for lo, hi in self.versions)
 
+    def dpi_for(self, resolution: str) -> float:
+        """The DPI behind one of the model's resolution names ("1K", "2K", …)."""
+        for dpi, name in self.dpi_names.items():
+            if name.lower() == resolution.lower():
+                return dpi
+        raise ValueError(
+            f"{self.name} has no resolution {resolution!r}; use one of {', '.join(self.dpi_names.values())}"
+        )
+
+    def px_for(self, dpi: float) -> int:
+        """The ``px`` byte that selects ``dpi`` in the raster header and print start."""
+        px = self.dpi_px.get(dpi)
+        if px is None:
+            steps = ", ".join(f"{step:g}" for step in sorted(self.dpi_px))
+            raise ValueError(f"{self.name} cannot engrave at {dpi:g} dpi; use one of {steps}")
+        return px
+
     def best_area_rect(self) -> tuple[float, float, float, float] | None:
         """The best-work area as ``(x, y, width, height)`` in device millimetres."""
         if self.best_area_mm is None:
@@ -92,6 +112,7 @@ class Model:
 
 LP2 = Model(
     name="LaserPecker 2",
+    key="lp2",
     versions=((300, 399), (3000, 3099), (3500, 3599), (3700, 3799)),
     area_mm=(100.0, 100.0),
     dpi_px={254.0: 4, 338.66666: 3, 508.0: 2},
@@ -102,6 +123,7 @@ LP2 = Model(
 
 LP5 = Model(
     name="LaserPecker 5",
+    key="lp5",
     versions=((800, 899), (8000, 8499)),
     area_mm=(160.0, 160.0),
     best_area_mm=(120.0, 160.0),
@@ -122,3 +144,11 @@ MODELS = (LP2, LP5)
 def model_for_version(sw_version: int) -> Model | None:
     """The model whose firmware range contains ``sw_version``, or ``None`` if it is not known."""
     return next((m for m in MODELS if m.matches(sw_version)), None)
+
+
+def model_for_key(key: str) -> Model:
+    """The model with this :attr:`Model.key`."""
+    for model in MODELS:
+        if model.key == key.lower():
+            return model
+    raise ValueError(f"unknown LaserPecker model {key!r}; use one of {', '.join(m.key for m in MODELS)}")

@@ -51,16 +51,19 @@ laserpecker ports                      # find the device
 laserpecker info                       # firmware / hardware version
 laserpecker status                     # mode, progress, errors
 laserpecker preview --width 30 --height 20
-laserpecker engrave logo.png --width 40 --power 30 --depth 50
+laserpecker engrave logo.png --width 40 --power 30 --depth 50 --resolution 2K
+laserpecker dither logo.png out.png --model lp5 --resolution 4K   # what it would burn, no device needed
 ```
+
+The model (LP2, LP5) is read from the firmware version, so `--resolution` takes the names that model has.
 
 ```python
 from PIL import Image
 from laserpecker import LaserPecker
 
 with LaserPecker() as lp:
-    print(lp.info())
-    lp.engrave_image(Image.open("logo.png"), x_mm=10, y_mm=10, width_mm=40)
+    print(lp.model.name)  # asked of the device on first use
+    lp.engrave_image(Image.open("logo.png"), x_mm=10, y_mm=10, width_mm=40, dpi=lp.model.dpi_for("2K"))
     lp.wait_until_done(lambda s: print(s.rate, "%"))
 ```
 

@@ -29,7 +29,6 @@ from ..document import (
     CommandGroup,
     Document,
     RemoveObject,
-    SetWorkArea,
     SvgImportError,
     Transform,
     UndoStack,
@@ -38,7 +37,7 @@ from ..document import (
     save_pyg,
 )
 from ..devices import DeviceProfile
-from . import arrange, dialogs, icons
+from . import arrange, dialogs, icons, settings
 from .canvas import CanvasView
 from .device import DevicePanel
 from .layers import LayerPanel
@@ -64,8 +63,6 @@ class MainWindow(QMainWindow):
         self._dock("Device", self.device, Qt.DockWidgetArea.RightDockWidgetArea)
 
         self._clipboard: list = []
-        self._machine: DeviceProfile | None = None
-        """The last machine connected; a new document takes its work area."""
         self._build_actions()
         self._build_menus()
         self._build_toolbars()
@@ -81,7 +78,8 @@ class MainWindow(QMainWindow):
         self.canvas.place_requested.connect(self._place)
 
         self.resize(1300, 850)
-        self._set_document(self._blank_document(), None)
+        self.canvas.set_bed(*settings.last_bed())
+        self._set_document(Document(), None)
         if path:
             self._load(path)
 
@@ -257,28 +255,19 @@ class MainWindow(QMainWindow):
         self.device.set_document(document)
         self._refresh()
 
-    def _blank_document(self) -> Document:
-        if self._machine is None:
-            return Document()
-        return Document(width_mm=self._machine.width_mm, height_mm=self._machine.height_mm)
-
     def _machine_opened(self, profile: DeviceProfile) -> None:
-        """Size the work area to the machine that was just connected and outline its best area.
+        """Show the bed of the machine that was just connected, and remember it for the next start.
 
         Positions are the machine's own millimetres from the top-left corner, so the bed has to be the
-        machine's whole coordinate space: an LP5 framed on a 100 mm bed traces 30 mm off. The resize is an
-        ordinary undoable edit; nothing happens when the size already matches.
+        machine's whole coordinate space: an LP5 framed on a 100 mm bed traces 30 mm off. The document
+        itself does not change; whatever no longer fits is marked on the canvas and refused by Engrave.
         """
-        self._machine = profile
-        self.canvas.set_best_area(profile.best_area)
+        self.canvas.set_bed(profile.area, profile.best_area)
+        settings.remember_bed(profile.area, profile.best_area)
         self.layers.set_machine(profile)
-        size = (profile.width_mm, profile.height_mm)
-        if (self.document.width_mm, self.document.height_mm) != size:
-            self.apply(SetWorkArea(*size))
-            self.canvas.fit()
-            self.statusBar().showMessage(
-                f"Work area set to {size[0]:g} × {size[1]:g} mm for {profile.name}", 8000
-            )
+        problem = profile.outside(self.document.bounds())
+        if problem:
+            self.statusBar().showMessage(f"Cannot engrave: {problem}", 8000)
 
     def apply(self, command) -> None:
         """Execute a change and let everything catch up. The only way the document is ever modified."""
@@ -370,7 +359,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ modify
 
     def _align(self, edge: str) -> None:
-        self.apply(arrange.align(self.document, self.canvas.selection, edge))
+        self.apply(arrange.align(self.document, self.canvas.selection, edge, self.canvas.bed))
 
     def _distribute(self, horizontal: bool) -> None:
         self.apply(arrange.distribute(self.document, self.canvas.selection, horizontal))
@@ -421,7 +410,7 @@ class MainWindow(QMainWindow):
 
     def new_file(self) -> None:
         if self._confirm_discard():
-            self._set_document(self._blank_document(), None)
+            self._set_document(Document(), None)
 
     def open_file(self) -> None:
         if not self._confirm_discard():
@@ -432,11 +421,18 @@ class MainWindow(QMainWindow):
 
     def _load(self, path: str) -> None:
         try:
-            document = load_pyg(path)
+            result = load_pyg(path)
         except Exception as error:
             QMessageBox.critical(self, "Open", f"{path}:\n{error}")
             return
-        self._set_document(document, path)
+        self._set_document(result.document, path)
+        if result.ignored:
+            QMessageBox.warning(
+                self,
+                "Open",
+                "This document comes from a newer PyroGraph. These laser parameters are not known here and "
+                "will not be used when engraving:\n" + "\n".join(result.ignored),
+            )
 
     def import_drawing(self) -> None:
         """Replace the document with an imported SVG. Merging into the open one comes later."""

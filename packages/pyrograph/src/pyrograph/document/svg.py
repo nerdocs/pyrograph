@@ -553,13 +553,5 @@ def import_svg(source: str | os.PathLike | bytes) -> SvgImport:
     skipped: list[str] = []
     _walk(root, root_transform, base_dir, objects, skipped, _paint(root, _INITIAL_PAINT))
 
-    if not width_mm or not height_mm:
-        # No declared size: let the content define the work area.
-        box = None
-        for obj in objects:
-            box = obj.bounds() if box is None else box.union(obj.bounds())
-        width_mm = width_mm or (box.right if box else 100.0)
-        height_mm = height_mm or (box.bottom if box else 100.0)
-
-    document = Document(width_mm=width_mm, height_mm=height_mm, layers=[Layer(objects=objects)])
+    document = Document(layers=[Layer(objects=objects)])
     return SvgImport(document=document, skipped=skipped)

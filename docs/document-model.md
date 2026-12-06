@@ -17,8 +17,13 @@ what makes it testable without hardware — and what keeps a later GUI change fr
 
 ## Coordinate system
 
-SVG's: x to the right, y **downwards**, origin in the top left of the work area. Rotation angles are
-therefore clockwise as seen on screen. Fonts are y-up, so `TextObject` flips the axis when it converts
+SVG's: x to the right, y **downwards**, origin in the top left of the machine's bed. Rotation angles are
+therefore clockwise as seen on screen.
+
+The document has no size of its own. The bed belongs to the machine (`DeviceProfile.area`): the canvas draws
+the connected machine's, or the last one connected (kept in the settings), an LP2's before any. Connecting
+another machine changes nothing in the document; objects that leave its bed are framed in red, and engraving
+is refused until they are moved inside. Fonts are y-up, so `TextObject` flips the axis when it converts
 glyphs to a path; the baseline sits at y = 0.
 
 ## Package layout
@@ -29,7 +34,7 @@ pyrograph/
 │   ├── geometry.py     Point, Rect, Transform, Path with segments
 │   ├── objects.py      DocumentObject, PathObject, ImageObject, TextObject
 │   ├── layer.py        Layer, LaserParams
-│   ├── document.py     Document — work area and layer stack
+│   ├── document.py     Document — the layer stack
 │   ├── commands.py     Command, UndoStack and the concrete operations
 │   └── serialize.py    .pyg read/write
 └── job.py              Document + layer → RasterJob
@@ -78,7 +83,7 @@ without a trace.
 
 Units are the point of the exercise. `width`/`height` give the physical size, `viewBox` gives the
 coordinate system, and the ratio between them is the scale. Without a `viewBox`, user units are CSS pixels
-(1 px = 1/96 in); without any size at all, the content defines the work area. Group transforms are
+(1 px = 1/96 in); the page size itself is not kept — the bed is the machine's. Group transforms are
 composed and baked into the coordinates, so after an import everything is plain millimetres.
 
 Understood: `path` (the full grammar — relative commands, shorthands, elliptical arcs), `rect`, `circle`,

@@ -1,4 +1,8 @@
-"""The document: a work area of a given size holding layers of objects.
+"""The document: layers of objects, positioned in millimetres from the machine's top-left corner.
+
+The document has no size of its own. The bed it is drawn on belongs to the machine
+(:attr:`pyrograph.devices.DeviceProfile.area`), so one document burns on any machine it fits, and
+connecting another machine changes nothing in it.
 
 The document is plain data with read-only helpers. Every mutation goes through a command
 (:mod:`pyrograph.document.commands`) so that undo works everywhere without each caller remembering to
@@ -16,10 +20,8 @@ from .objects import DocumentObject
 
 @dataclass
 class Document:
-    """Work area and layer stack. Layer 0 is the bottom of the z-order."""
+    """The layer stack. Layer 0 is the bottom of the z-order."""
 
-    width_mm: float = 100.0
-    height_mm: float = 100.0
     layers: list[Layer] = field(default_factory=lambda: [Layer()])
 
     def objects(self):
@@ -39,11 +41,12 @@ class Document:
         li, oi = self.find(object_id)
         return self.layers[li].objects[oi]
 
-    def bounds(self) -> Rect | None:
-        """The bounding box of all objects in visible layers, or ``None`` if there are none."""
+    def bounds(self, hidden: bool = False) -> Rect | None:
+        """The bounding box of all objects in visible layers — in every layer with ``hidden`` — or ``None``
+        if there are none."""
         box: Rect | None = None
         for layer in self.layers:
-            if not layer.visible:
+            if not layer.visible and not hidden:
                 continue
             for obj in layer.objects:
                 box = obj.bounds() if box is None else box.union(obj.bounds())

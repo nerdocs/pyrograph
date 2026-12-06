@@ -115,7 +115,8 @@ def _reporting_version(sw_version: int):
 
 def test_the_model_is_read_from_the_device():
     device = LaserPeckerDevice(LaserPecker(_reporting_version(800)))
-    assert device.sw_version == 800
+    assert device.driver.sw_version == 800
+    assert device.driver.model_recognised
     assert device.profile == LP5
     assert (LP5.width_mm, LP5.height_mm) == (160.0, 160.0)
     assert LP5.best_area == Rect(20.0, 0.0, 120.0, 160.0)
@@ -128,8 +129,8 @@ def test_the_mock_engraver_is_an_lp2(device):
 def test_an_unknown_firmware_falls_back_to_the_lp2_and_says_why():
     device = LaserPeckerDevice(LaserPecker(_reporting_version(5515)))
     assert device.profile == LP2
-    assert device.sw_version == 5515
-    assert not device.model.matches(device.sw_version)
+    assert device.driver.sw_version == 5515
+    assert not device.driver.model_recognised
 
 
 def test_a_silent_device_still_opens_as_an_lp2():
@@ -139,15 +140,14 @@ def test_a_silent_device_still_opens_as_an_lp2():
 
     device = LaserPeckerDevice(LaserPecker(Silent()))
     assert device.profile == LP2
-    assert device.sw_version is None
+    assert device.driver.sw_version is None
+    assert not device.driver.model_recognised
 
 
 def test_an_lp5_engraves_at_4k_with_its_own_resolution_code(png_bytes):
     from laserpecker.protocol import Func
 
     document = Document(
-        width_mm=160.0,
-        height_mm=160.0,
         layers=[
             Layer(
                 params=LaserParams(dpi=846.66666),
@@ -173,8 +173,6 @@ def _print_start(device):
 
 def _lp5_job(png_bytes, **params):
     document = Document(
-        width_mm=160.0,
-        height_mm=160.0,
         layers=[
             Layer(
                 params=LaserParams(dpi=254.0, **params),
@@ -300,3 +298,11 @@ def test_an_lp5_on_standby_reports_asleep(device):
     status = device.status()
     assert status.state is DeviceState.ASLEEP
     assert "pause button" in status.message
+
+
+def test_a_motif_off_the_bed_is_named_with_the_machines_size():
+    assert LP2.outside(Rect(10, 10, 50, 50)) == ""
+    assert LP2.outside(None) == ""
+    assert LP2.outside(Rect(80, 10, 50, 50)) == (
+        "the motif (80, 10) – (130, 60) mm extends beyond the 100 × 100 mm bed of the LaserPecker 2; move it inside"
+    )

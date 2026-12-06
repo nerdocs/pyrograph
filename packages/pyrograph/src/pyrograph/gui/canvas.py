@@ -47,6 +47,7 @@ _BED = QColor("#ffffff")
 _BED_EDGE = QColor("#606060")
 _GRID = QColor("#d8d8d8")
 _BEST_AREA = QColor("#4dabf7")
+_OFF_BED = QColor("#d63939")
 _INK = QColor("#101010")
 _OUTSIDE = QColor("#3a3a3a")
 _MARK = QColor("#1c7ed6")
@@ -118,6 +119,8 @@ class CanvasView(QGraphicsView):
         self._band_origin = Point()
         self._preview_base: dict[str, QTransform] = {}
         self._preview_bounds: Rect | None = None
+        self.bed = Rect(0.0, 0.0, 100.0, 100.0)
+        """The machine's whole coordinate space. Set with :meth:`set_bed`."""
         self._best_area: Rect | None = None
 
         self.selection: list[str] = []
@@ -137,13 +140,14 @@ class CanvasView(QGraphicsView):
         self.fit()
         self.selection_changed.emit()
 
-    def set_best_area(self, area: Rect | None) -> None:
-        """Outline where the connected machine does its best work, or nothing for ``None``.
+    def set_bed(self, bed: Rect, best_area: Rect | None = None) -> None:
+        """Draw the machine's bed, outlining where it does its best work (``best_area``) if it says.
 
         A property of the machine, not of the document, so it is not saved and not undone.
         """
-        self._best_area = area
+        self.bed, self._best_area = bed, best_area
         self.rebuild()
+        self.fit()
 
     def rebuild(self) -> None:
         """Redraw everything from the document. Call after any change to it."""
@@ -153,7 +157,7 @@ class CanvasView(QGraphicsView):
         self._locked = set()
         if self._document is None:
             return
-        self._draw_bed(self._document)
+        self._draw_bed()
         live = set()
         for layer in self._document.layers:
             if not layer.visible:
@@ -161,8 +165,9 @@ class CanvasView(QGraphicsView):
             for obj in layer.objects:
                 live.add(obj.id)
                 self._draw_object(obj, layer.params.line_width_mm)
+                self._mark_off_bed(obj.bounds())
         self.selection = [object_id for object_id in self.selection if object_id in live]
-        margin = max(self._document.width_mm, self._document.height_mm) * 0.05
+        margin = max(self.bed.width, self.bed.height) * 0.05
         scene.setSceneRect(scene.itemsBoundingRect().adjusted(-margin, -margin, margin, margin))
         self._update_overlay()
 
@@ -172,25 +177,26 @@ class CanvasView(QGraphicsView):
             self.fitInView(self.scene().sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
             self.view_changed.emit()
 
-    def _draw_bed(self, document: Document) -> None:
+    def _draw_bed(self) -> None:
         scene = self.scene()
+        bed = self.bed
         edge = QPen(_BED_EDGE)
         edge.setCosmetic(True)
-        scene.addRect(0, 0, document.width_mm, document.height_mm, edge, _BED)
+        scene.addRect(bed.x, bed.y, bed.width, bed.height, edge, _BED)
 
         step = self.grid_mm
         if step <= 0:
             return  # a step of zero would advance the loops below by nothing at all
         grid = QPainterPath()
         x = step
-        while x < document.width_mm:
+        while x < bed.width:
             grid.moveTo(x, 0)
-            grid.lineTo(x, document.height_mm)
+            grid.lineTo(x, bed.height)
             x += step
         y = step
-        while y < document.height_mm:
+        while y < bed.height:
             grid.moveTo(0, y)
-            grid.lineTo(document.width_mm, y)
+            grid.lineTo(bed.width, y)
             y += step
         pen = QPen(_GRID)
         pen.setCosmetic(True)
@@ -210,6 +216,17 @@ class CanvasView(QGraphicsView):
         # popped up over most of an LP5's bed; it takes no mouse input at all.
         item.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         item.setAcceptHoverEvents(False)
+
+    def _mark_off_bed(self, bounds: Rect) -> None:
+        """Frame an object that leaves the bed in red: the machine cannot burn it, and Engrave refuses."""
+        if self.bed.contains(bounds):
+            return
+        pen = QPen(_OFF_BED)
+        pen.setCosmetic(True)
+        pen.setStyle(Qt.PenStyle.DashLine)
+        item = self.scene().addRect(bounds.x, bounds.y, bounds.width, bounds.height, pen)
+        item.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        item.setToolTip("Outside the bed of the machine — it cannot be engraved there")
 
     def _draw_object(self, obj: DocumentObject, line_width_mm: float) -> None:
         if isinstance(obj, ImageObject):

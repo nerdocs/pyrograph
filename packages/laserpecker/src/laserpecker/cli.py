@@ -5,8 +5,9 @@ from __future__ import annotations
 import argparse
 import sys
 
+from . import models
 from . import protocol as p
-from .device import LP2_DPI, LaserPecker
+from .device import LaserPecker
 from .transport import BleTransport, MockTransport, SerialTransport, list_serial_ports, scan_ble
 
 
@@ -16,6 +17,14 @@ def _connect(args) -> LaserPecker:
     if args.ble:
         return LaserPecker(BleTransport(args.ble))
     return LaserPecker(SerialTransport(args.port))
+
+
+def _dpi(model: models.Model, resolution: str) -> float:
+    """The DPI for a resolution name on ``model``; exits with the names it does have otherwise."""
+    try:
+        return model.dpi_for(resolution)
+    except ValueError as error:
+        sys.exit(f"laserpecker: {error}")
 
 
 def cmd_ports(args) -> int:
@@ -103,7 +112,7 @@ def cmd_engrave(args) -> int:
             power=args.power,
             depth=args.depth,
             times=args.times,
-            px=args.px,
+            dpi=_dpi(device.model, args.resolution),
             packed=args.packed,
             brightness=args.brightness,
             contrast=args.contrast,
@@ -125,7 +134,7 @@ def cmd_dither(args) -> int:
     raster = image_to_raster(
         Image.open(args.image),
         args.width,
-        LP2_DPI[args.px],
+        _dpi(models.model_for_key(args.model), args.resolution),
         brightness=args.brightness,
         contrast=args.contrast,
     )
@@ -166,7 +175,7 @@ def main(argv: list[str] | None = None) -> int:
     engrave.add_argument("--power", type=int, default=30, help="laser power 1-100")
     engrave.add_argument("--depth", type=int, default=50, help="burn depth 1-100")
     engrave.add_argument("--times", type=int, default=1)
-    engrave.add_argument("--px", type=int, choices=sorted(LP2_DPI), default=4)
+    engrave.add_argument("--resolution", default="1K", help="the model's resolution name: 1K, 2K, …")
     engrave.add_argument("--packed", action="store_true", help="send 1 bit per pixel")
     engrave.add_argument("--brightness", type=float, default=0.0, help="-100..100, applied before dithering")
     engrave.add_argument("--contrast", type=float, default=0.0, help="-100..100, applied before dithering")
@@ -177,7 +186,10 @@ def main(argv: list[str] | None = None) -> int:
     preview_dither.add_argument("image")
     preview_dither.add_argument("output")
     preview_dither.add_argument("--width", type=float, default=30.0, help="physical width in mm")
-    preview_dither.add_argument("--px", type=int, choices=sorted(LP2_DPI), default=4)
+    preview_dither.add_argument(
+        "--model", choices=[model.key for model in models.MODELS], default="lp2", help="the engraver to dither for"
+    )
+    preview_dither.add_argument("--resolution", default="1K", help="the model's resolution name: 1K, 2K, …")
     preview_dither.add_argument("--brightness", type=float, default=0.0, help="-100..100")
     preview_dither.add_argument("--contrast", type=float, default=0.0, help="-100..100")
     preview_dither.set_defaults(func=cmd_dither)

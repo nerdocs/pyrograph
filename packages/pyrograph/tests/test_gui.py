@@ -39,11 +39,21 @@ def app():
     return QApplication.instance() or QApplication([])
 
 
+@pytest.fixture(autouse=True)
+def stored(tmp_path, monkeypatch):
+    """Settings in a file of our own, so a test never reads or writes the real ones."""
+    from PySide6.QtCore import QSettings
+
+    from pyrograph.gui import settings as gui_settings
+
+    path = str(tmp_path / "settings.ini")
+    monkeypatch.setattr(gui_settings, "settings", lambda: QSettings(path, QSettings.Format.IniFormat))
+    return gui_settings.settings()
+
+
 @pytest.fixture
 def window(app, png_bytes):
     document = Document(
-        width_mm=100.0,
-        height_mm=100.0,
         layers=[
             Layer(
                 objects=[
@@ -135,11 +145,12 @@ def _drag(view, start_mm, end_mm, modifiers=Qt.KeyboardModifier.NoModifier):
 
 @pytest.fixture
 def drawing(app):
-    """A window on an empty 100 × 100 mm document, sized so millimetres map to pixels sensibly."""
+    """A window on an empty document and an LP2's 100 × 100 mm bed, sized so millimetres map to pixels
+    sensibly."""
     window = MainWindow()
     window.resize(1200, 800)
     window.show()
-    window._set_document(Document(width_mm=100.0, height_mm=100.0), None)
+    window._set_document(Document(), None)
     app.processEvents()
     yield window
     window.device.shutdown()
@@ -725,30 +736,54 @@ def test_zero_spacing_reads_as_outline_only(window):
     assert window.layers.hatch.text() == "outline only"
 
 
-def test_connecting_an_lp5_sizes_the_bed_to_it(window):
+def test_connecting_an_lp5_shows_its_bed_and_leaves_the_document_alone(app, window):
     """Framing an LP5 on a 100 mm bed traced 30 mm off: positions are the machine's own millimetres."""
     from pyrograph.devices import LP2, LP5
 
     before = [obj.bounds() for obj in window.document.objects()]
     window._machine_opened(LP5)
-    assert (window.document.width_mm, window.document.height_mm) == (160.0, 160.0)
-    assert [obj.bounds() for obj in window.document.objects()] == before, "objects must not move"
+    assert window.canvas.bed == Rect(0, 0, 160, 160)
     assert window.canvas._best_area == LP5.best_area
-    window.undo()
-    assert (window.document.width_mm, window.document.height_mm) == (100.0, 100.0)
+    assert [obj.bounds() for obj in window.document.objects()] == before, "objects must not move"
+    assert window.undo_stack.is_clean
 
-    window._machine_opened(LP2)  # already 100 × 100: no edit, nothing to undo
-    assert not window.undo_stack.can_undo
+    window._machine_opened(LP2)
+    assert window.canvas.bed == Rect(0, 0, 100, 100)
     assert window.canvas._best_area is None
 
 
-def test_a_new_document_takes_the_connected_machines_size(window, monkeypatch):
+def test_the_last_machines_bed_is_shown_at_the_next_start(app, window):
     from pyrograph.devices import LP5
 
     window._machine_opened(LP5)
-    monkeypatch.setattr(window, "_confirm_discard", lambda: True)
-    window.new_file()
-    assert (window.document.width_mm, window.document.height_mm) == (160.0, 160.0)
+    later = MainWindow()
+    try:
+        assert later.canvas.bed == Rect(0, 0, 160, 160)
+        assert later.canvas._best_area == LP5.best_area
+    finally:
+        later.device.shutdown()
+
+
+def test_an_object_off_the_bed_is_marked_and_not_engraved(app, window):
+    from pyrograph.devices import LP2, LaserPeckerDevice
+
+    window.apply(AddObject(0, PathObject(path=Path.rect(120, 10, 20, 20))))
+    window._machine_opened(LP2)
+    assert "extends beyond the 100 × 100 mm bed" in window.statusBar().currentMessage()
+    marks = [
+        item for item in window.canvas.scene().items() if item.toolTip().startswith("Outside the bed")
+    ]
+    assert len(marks) == 1
+
+    from pyrograph.gui.device import DeviceWorker
+
+    worker = DeviceWorker()
+    worker.device = LaserPeckerDevice.mock()
+    failures = []
+    worker.failed.connect(failures.append)
+    worker.engrave(window.document, "test")
+    assert failures and failures[0].startswith("Not engraving: the motif (0, 0) – (140, 30) mm extends beyond")
+    assert not worker.device.driver.transport.uploads
 
 
 def test_ctrl_c_closes_the_window_like_quit(app, window):

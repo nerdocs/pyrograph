@@ -11,6 +11,8 @@ Values are kept in :class:`~PySide6.QtCore.QSettings` — under Linux that is a 
 
 from __future__ import annotations
 
+import json
+
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -29,6 +31,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from ..devices import LP2
+from ..document import Rect
+
 ORGANISATION = "pyrograph"
 APPLICATION = "pyrograph"
 
@@ -38,6 +43,31 @@ DEFAULT_GALVOS_PER_MM = 500.0
 
 def settings() -> QSettings:
     return QSettings(ORGANISATION, APPLICATION)
+
+
+def last_bed() -> tuple[Rect, Rect | None]:
+    """The bed of the machine connected last, as ``(area, best area or None)``; an LP2's if there was none.
+
+    The document has no size of its own, so with no machine connected the editor shows the one it will
+    most likely burn on.
+    """
+    raw = settings().value("bed/area", "", type=str)
+    if not raw:
+        return LP2.area, LP2.best_area
+    try:
+        stored = json.loads(raw)
+        best = stored.get("best")
+        return Rect(*stored["area"]), Rect(*best) if best else None
+    except (ValueError, TypeError, KeyError):
+        return LP2.area, LP2.best_area
+
+
+def remember_bed(area: Rect, best_area: Rect | None) -> None:
+    """Keep a machine's bed for the next start (see :func:`last_bed`)."""
+    best = [best_area.x, best_area.y, best_area.width, best_area.height] if best_area else None
+    settings().setValue(
+        "bed/area", json.dumps({"area": [area.x, area.y, area.width, area.height], "best": best})
+    )
 
 
 def galvo_source() -> str:

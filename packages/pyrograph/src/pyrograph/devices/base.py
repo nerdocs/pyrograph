@@ -110,6 +110,20 @@ class DeviceProfile:
     machine — so the caller must not wait for one.
     """
 
+    @property
+    def area(self) -> Rect:
+        """The bed: the machine's whole coordinate space, from its top-left corner."""
+        return Rect(0.0, 0.0, self.width_mm, self.height_mm)
+
+    def outside(self, bounds: Rect | None) -> str:
+        """Why ``bounds`` cannot be burnt on this machine because it leaves the bed, or empty if it fits."""
+        if bounds is None or self.area.contains(bounds):
+            return ""
+        return (
+            f"the motif ({bounds.x:g}, {bounds.y:g}) – ({bounds.right:g}, {bounds.bottom:g}) mm extends beyond "
+            f"the {self.width_mm:g} × {self.height_mm:g} mm bed of the {self.name}; move it inside"
+        )
+
     def laser(self, wavelength_nm: int) -> LaserOption | None:
         return next((laser for laser in self.lasers if laser.wavelength_nm == wavelength_nm), None)
 

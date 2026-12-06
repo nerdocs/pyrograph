@@ -117,13 +117,3 @@ def test_a_clone_is_a_copy_under_a_new_id(sample_objects):
     clone.path.segments.clear()
     assert original.path.segments  # deep, not shared
 
-
-def test_resizing_the_work_area_is_undoable():
-    from pyrograph.document import Document, SetWorkArea, UndoStack
-
-    document = Document()
-    stack = UndoStack(document)
-    stack.execute(SetWorkArea(160.0, 160.0))
-    assert (document.width_mm, document.height_mm) == (160.0, 160.0)
-    stack.undo()
-    assert (document.width_mm, document.height_mm) == (100.0, 100.0)

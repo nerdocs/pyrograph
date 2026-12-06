@@ -12,7 +12,6 @@ from .commands import (
     RemoveObject,
     SetLayerParams,
     SetLayerVisible,
-    SetWorkArea,
     TransformObject,
     UndoStack,
 )
@@ -20,7 +19,7 @@ from .document import Document
 from .geometry import Close, CubicTo, LineTo, MoveTo, Path, Point, Rect, Transform
 from .layer import LaserParams, Layer
 from .objects import DocumentObject, ImageObject, PathObject, TextObject, new_id
-from .serialize import load_pyg, save_pyg
+from .serialize import PygLoad, load_pyg, save_pyg
 from .svg import SvgImport, SvgImportError, import_svg
 
 __all__ = [
@@ -40,11 +39,11 @@ __all__ = [
     "Path",
     "PathObject",
     "Point",
+    "PygLoad",
     "Rect",
     "RemoveObject",
     "SetLayerParams",
     "SetLayerVisible",
-    "SetWorkArea",
     "SvgImport",
     "SvgImportError",
     "TextObject",

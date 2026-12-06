@@ -55,6 +55,12 @@ class Rect:
         """The same rectangle with ``margin`` added on every side."""
         return Rect(self.x - margin, self.y - margin, self.width + 2 * margin, self.height + 2 * margin)
 
+    def contains(self, other: "Rect") -> bool:
+        """Whether ``other`` lies wholly inside this rectangle, edges included."""
+        return (
+            self.x <= other.x and self.y <= other.y and other.right <= self.right and other.bottom <= self.bottom
+        )
+
     def union(self, other: "Rect") -> "Rect":
         """The smallest rectangle containing both."""
         x = min(self.x, other.x)

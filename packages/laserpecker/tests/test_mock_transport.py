@@ -72,3 +72,28 @@ def test_free_mode_round_trip_changes_nothing_else():
     assert device.set_free_mode(True)["free"] == 1
     after = device.set_free_mode(False)
     assert after == before
+
+
+def test_the_driver_identifies_its_model_on_first_use():
+    device = LaserPecker(MockTransport(sw_version=800))
+    assert device.model.name == "LaserPecker 5"
+    assert device.sw_version == 800
+    assert device.model_recognised
+
+
+def test_a_given_model_is_taken_without_asking():
+    from laserpecker.models import LP5
+
+    device = LaserPecker(MockTransport(), model=LP5)
+    assert device.model is LP5
+    assert device.model_recognised
+    assert device.transport.commands == []
+
+
+def test_an_lp5_gets_its_rasters_packed_and_at_its_own_resolution():
+    device = LaserPecker(MockTransport(sw_version=800))
+    device.engrave_image(Image.linear_gradient("L"), x_mm=0, y_mm=0, width_mm=10, dpi=846.66666)
+
+    header = device.transport.uploads[0][:64]
+    assert header[0] == p.DataTag.RASTER_PACKED
+    assert header[9] == 1  # px for 4K on an LP5

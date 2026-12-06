@@ -330,7 +330,11 @@ class MockTransport:
         self.error = 0
         """The status reply's error byte. 1 is "not in a safe state" — an LP5 with its guard open."""
 
-        self.settings: dict[str, int] = {name: 0 for name in p.SETTING_FIELDS[:20] if name} | {"safe": 1}
+        self._setting_fields = p.SETTING_FIELDS[: p.SETTING_FIELDS.index("overscan_flag") + 1]
+        """What the settings query answers: the fields up to ``overscan_flag``, without the LP5's trailing
+        LED and fan levels."""
+
+        self.settings: dict[str, int] = {name: 0 for name in self._setting_fields if name} | {"safe": 1}
         """Device settings as the settings query reports them; a settings write updates them."""
 
     # ------------------------------------------------------------------ transport interface
@@ -395,7 +399,7 @@ class MockTransport:
         elif state == p.Query.MAC:
             self._replies.append(self.MAC_REPLY)
         elif state == p.Query.SETTINGS:
-            values = [self.settings.get(name, 0) if name else 0 for name in p.SETTING_FIELDS[:20]]
+            values = [self.settings.get(name, 0) if name else 0 for name in self._setting_fields]
             self._replies.append(p.build_frame(p.Func.QUERY, [(value, 1) for value in values]))
         elif state == p.Query.FILE_IDS:
             # Count byte, the IDs, then two trailing bytes — the shape the real reply has.

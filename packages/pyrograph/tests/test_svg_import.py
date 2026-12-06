@@ -27,7 +27,6 @@ def test_viewbox_maps_user_units_onto_the_physical_size():
     result = import_svg(
         _svg('<rect x="0" y="0" width="20" height="10"/>', 'width="100mm" height="50mm" viewBox="0 0 200 100"')
     )
-    assert result.document.width_mm == 100.0
     assert result.document.objects().__next__().bounds().width == 10.0
 
 
@@ -38,10 +37,10 @@ def test_without_a_viewbox_user_units_are_css_pixels():
     assert math.isclose(box.width, 25.4)
 
 
-def test_without_any_size_the_content_defines_the_work_area():
+def test_without_any_size_user_units_are_css_pixels_too():
     result = import_svg(_svg('<rect x="0" y="0" width="96" height="48"/>', ""))
-    assert math.isclose(result.document.width_mm, 25.4)
-    assert math.isclose(result.document.height_mm, 12.7)
+    box = next(result.document.objects()).bounds()
+    assert (math.isclose(box.width, 25.4), math.isclose(box.height, 12.7)) == (True, True)
 
 
 def test_nested_group_transforms_compose():

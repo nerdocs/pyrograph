@@ -22,6 +22,7 @@ import dataclasses
 import json
 import os
 import zipfile
+from dataclasses import dataclass, field
 from xml.etree import ElementTree as ET
 
 from .document import Document
@@ -38,16 +39,27 @@ VERSION = 1
 _STROKE = {"fill": "none", "stroke": "#000000"}
 
 
+@dataclass
+class PygLoad:
+    """The result of reading a ``.pyg`` file."""
 
-def _laser_params(data: dict) -> LaserParams:
-    """Laser parameters from a file, ignoring fields this version does not know.
+    document: Document
+    ignored: list[str] = field(default_factory=list)
+    """Laser parameters the file carries but this version does not know, as ``"layer: field"``. The
+    document burns without them, so whoever opens it has to be told."""
 
-    A file saved by a newer PyroGraph may carry parameters added since; dropping them lets the document
-    open — burning with what this version understands — instead of failing on the whole file. Fields the
-    file lacks take their defaults, which is how older files open in newer versions.
+
+def _laser_params(data: dict, layer: str, ignored: list[str]) -> LaserParams:
+    """Laser parameters from a file, leaving out — and listing in ``ignored`` — fields this version lacks.
+
+    A file saved by a newer PyroGraph may carry parameters added since; leaving them out lets the document
+    open instead of failing on the whole file. Fields the file lacks take their defaults, which is how older
+    files open in newer versions.
     """
     known = {f.name for f in dataclasses.fields(LaserParams)}
+    ignored.extend(f"{layer}: {key}" for key in data if key not in known)
     return LaserParams(**{key: value for key, value in data.items() if key in known})
+
 
 def _svg_element(obj: DocumentObject, line_width_mm: float) -> ET.Element:
     """Render one object as the SVG element that represents its geometry.
@@ -84,15 +96,15 @@ def _svg_element(obj: DocumentObject, line_width_mm: float) -> ET.Element:
 
 
 def _build_svg(document: Document) -> bytes:
+    """The geometry as SVG. The page reaches from the machine's origin to the farthest object, so positions
+    stay the machine's own millimetres; the document has no size of its own."""
     ET.register_namespace("", SVG_NS)
     ET.register_namespace("xlink", XLINK_NS)
+    box = document.bounds(hidden=True)
+    width, height = (max(box.right, 0.0), max(box.bottom, 0.0)) if box else (0.0, 0.0)
     root = ET.Element(
         f"{{{SVG_NS}}}svg",
-        {
-            "width": f"{document.width_mm}mm",
-            "height": f"{document.height_mm}mm",
-            "viewBox": f"0 0 {document.width_mm} {document.height_mm}",
-        },
+        {"width": f"{width}mm", "height": f"{height}mm", "viewBox": f"0 0 {width} {height}"},
     )
     for index, layer in enumerate(document.layers):
         group = ET.SubElement(root, f"{{{SVG_NS}}}g", {"id": f"layer{index}"})
@@ -122,8 +134,6 @@ def _build_json(document: Document) -> bytes:
     data = {
         "format": FORMAT,
         "version": VERSION,
-        "width_mm": document.width_mm,
-        "height_mm": document.height_mm,
         "layers": [
             {
                 "name": layer.name,
@@ -175,7 +185,7 @@ def _read_object(entry: dict, element: ET.Element, archive: zipfile.ZipFile) -> 
     raise ValueError(f"unknown object type: {kind!r}")
 
 
-def load_pyg(path: str | os.PathLike) -> Document:
+def load_pyg(path: str | os.PathLike) -> PygLoad:
     """Read a ``.pyg`` container back into a document."""
     with zipfile.ZipFile(path) as archive:
         data = json.loads(archive.read("project.json"))
@@ -186,13 +196,14 @@ def load_pyg(path: str | os.PathLike) -> Document:
         root = ET.fromstring(archive.read("document.svg"))
         elements = {e.get("id"): e for e in root.iter() if e.get("id")}
 
+        ignored: list[str] = []
         layers = [
             Layer(
                 name=layer["name"],
                 visible=layer["visible"],
-                params=_laser_params(layer["params"]),
+                params=_laser_params(layer["params"], layer["name"], ignored),
                 objects=[_read_object(entry, elements[entry["id"]], archive) for entry in layer["objects"]],
             )
             for layer in data["layers"]
         ]
-    return Document(width_mm=data["width_mm"], height_mm=data["height_mm"], layers=layers)
+    return PygLoad(Document(layers=layers), ignored)

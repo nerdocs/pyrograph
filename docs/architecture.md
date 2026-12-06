@@ -77,7 +77,9 @@ For a machine with `profile.streams` set there is no earlier moment to return at
 `run` returns only once it is finished and there is nothing left to poll. The caller reads the flag rather
 than guessing; both the CLI and the device panel skip their wait loop for such a device.
 
-`DeviceProfile` holds work area, DPI steps and capability flags (raster, paths, rotary, autofocus, streams).
+`DeviceProfile` holds the bed (`area`, and `best_area` where the machine works best in only part of it), DPI
+steps and capability flags (raster, paths, rotary, autofocus, streams). `outside()` says why a motif does not
+fit the bed.
 The GUI reads it instead of hard-coding device knowledge; `nearest_dpi()` snaps a layer's resolution to a
 step the machine actually has.
 

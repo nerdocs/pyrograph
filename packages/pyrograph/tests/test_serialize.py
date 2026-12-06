@@ -19,8 +19,6 @@ from pyrograph.document.serialize import SVG_NS
 
 def test_round_trip_keeps_paths_and_images_identical(tmp_path, sample_objects):
     document = Document(
-        width_mm=120.0,
-        height_mm=80.0,
         layers=[
             Layer(name="cut", params=LaserParams(power=80, dpi=508.0), objects=list(sample_objects)),
             Layer(name="hidden", visible=False),
@@ -28,7 +26,7 @@ def test_round_trip_keeps_paths_and_images_identical(tmp_path, sample_objects):
     )
     path = tmp_path / "project.pyg"
     save_pyg(document, path)
-    assert load_pyg(path) == document
+    assert load_pyg(path).document == document
 
 
 def test_round_trip_keeps_text_editable(tmp_path, font_path):
@@ -37,7 +35,7 @@ def test_round_trip_keeps_text_editable(tmp_path, font_path):
     path = tmp_path / "text.pyg"
     save_pyg(document, path)
 
-    loaded = load_pyg(path)
+    loaded = load_pyg(path).document
     assert loaded == document
     assert loaded.object("otext").text == "Hallo"
 
@@ -52,7 +50,8 @@ def test_document_svg_parses_on_its_own(tmp_path, sample_objects):
         root = ET.fromstring(archive.read("document.svg"))
 
     assert root.tag == f"{{{SVG_NS}}}svg"
-    assert root.get("viewBox") == "0 0 100.0 100.0"
+    # From the machine's origin to the farthest object: the image ends at (50, 15).
+    assert root.get("viewBox") == "0 0 50.0 15.0"
     # Nothing of ours leaks into the geometry: no foreign namespace beyond SVG and xlink.
     tags = {element.tag for element in root.iter()}
     assert all(tag.startswith(f"{{{SVG_NS}}}") for tag in tags)
@@ -86,7 +85,7 @@ def test_an_objects_own_stroke_width_survives_the_round_trip(tmp_path):
     path = tmp_path / "widths.pyg"
     save_pyg(document, path)
 
-    loaded = load_pyg(path)
+    loaded = load_pyg(path).document
     assert loaded == document
     assert loaded.object("othick").stroke_width_mm == 0.53
     assert loaded.object("othin").stroke_width_mm is None
@@ -118,7 +117,7 @@ def test_the_laser_and_its_frequency_are_saved(tmp_path):
     document = Document(layers=[Layer(params=LaserParams(laser_nm=1064, frequency_khz=45))])
     path = tmp_path / "ir.pyg"
     save_pyg(document, path)
-    assert load_pyg(path).layers[0].params == document.layers[0].params
+    assert load_pyg(path).document.layers[0].params == document.layers[0].params
 
 
 def test_a_file_from_before_laser_choice_opens_on_the_blue_laser(tmp_path):
@@ -138,12 +137,12 @@ def test_a_file_from_before_laser_choice_opens_on_the_blue_laser(tmp_path):
         for name, data in entries.items():
             archive.writestr(name, data)
 
-    params = load_pyg(path).layers[0].params
+    params = load_pyg(path).document.layers[0].params
     assert (params.laser_nm, params.frequency_khz) == (450, 26)
 
 
 def test_a_file_from_a_newer_version_still_opens(tmp_path):
-    """Parameters added after this version are dropped, not a reason to refuse the whole document."""
+    """Parameters added after this version are dropped and named, not a reason to refuse the document."""
     import json
     import zipfile
 
@@ -158,4 +157,6 @@ def test_a_file_from_a_newer_version_still_opens(tmp_path):
         for name, data in entries.items():
             archive.writestr(name, data)
 
-    assert load_pyg(path).layers[0].params.power == 42
+    result = load_pyg(path)
+    assert result.document.layers[0].params.power == 42
+    assert result.ignored == ["Layer: air_assist"]

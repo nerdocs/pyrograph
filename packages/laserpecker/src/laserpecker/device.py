@@ -5,15 +5,15 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
+from . import models
 from . import protocol as p
 from .imaging import Raster, file_id_for_raster, image_to_raster
+from .imaging import packed as to_packed
 from .transport import SerialTransport, Transport, TransportError, write_bulk
 
-#: DPI steps LP2 supports, mapped to the ``px`` byte of the raster header.
-LP2_DPI = {4: 254.0, 3: 338.66666, 2: 508.0}
-
-#: LP2 work area in millimetres.
-LP2_AREA = (100.0, 100.0)
+#: How long to wait for the version reply when working out the model. Short, because a silent port must
+#: not hold up opening the connection; the next status query reports it offline right after.
+IDENTIFY_TIMEOUT_S = 1.5
 
 
 @dataclass
@@ -27,11 +27,40 @@ class DeviceInfo:
 class LaserPecker:
     """Blocking control interface.
 
-    ``transport`` defaults to the first CH340 serial port found.
+    ``transport`` defaults to the first CH340 serial port found. ``model`` is asked of the device the first
+    time it is needed (:meth:`identify`) unless it is given here.
     """
 
-    def __init__(self, transport: Transport | None = None) -> None:
+    def __init__(self, transport: Transport | None = None, model: models.Model | None = None) -> None:
         self.transport = transport or SerialTransport()
+        self._model = model
+        self.sw_version: int | None = None
+        """The firmware version the device reported, once :meth:`identify` has asked."""
+        self.model_recognised = model is not None
+        """Whether :attr:`model` is known to be right — given, or found by the reported firmware — rather
+        than the LP2 assumed for a device that did not say or reported a version no model claims."""
+
+    @property
+    def model(self) -> models.Model:
+        """The model, which decides work area, resolutions and lasers. Identified on first use."""
+        if self._model is None:
+            self.identify()
+        return self._model
+
+    def identify(self, timeout: float = IDENTIFY_TIMEOUT_S) -> models.Model:
+        """Ask the device for its firmware version and look the model up, the way LDS does.
+
+        A device that does not answer, or reports a version no model claims, gets the LP2 — the one the
+        protocol was verified on — with :attr:`model_recognised` false, so the caller can say so.
+        """
+        try:
+            self.sw_version = p.parse_version(self.request(p.query(p.Query.VERSION), timeout=timeout)).sw_version
+        except (TransportError, p.ProtocolError):
+            self.sw_version = None
+        model = models.model_for_version(self.sw_version) if self.sw_version is not None else None
+        self.model_recognised = model is not None
+        self._model = model or models.LP2
+        return self._model
 
     # ------------------------------------------------------------------ plumbing
 
@@ -141,7 +170,6 @@ class LaserPecker:
         x_mm: float,
         y_mm: float,
         dpi: float,
-        px: int,
         name: str = "",
         progress=None,
     ) -> int:
@@ -149,8 +177,12 @@ class LaserPecker:
 
         Returns the file ID to start the print with. The ID comes from the image itself
         (:func:`~laserpecker.imaging.file_id_for_raster`), because the device stores one file per ID and
-        will keep the one it already has.
+        will keep the one it already has. ``dpi`` must be one of the model's resolutions. A model that needs
+        packed rasters (:attr:`~laserpecker.models.Model.packed_rasters`) gets them packed.
         """
+        px = self.model.px_for(dpi)
+        if self.model.packed_rasters:
+            raster = to_packed(raster)
         scale = dpi / 25.4
         nx = max(0, int(x_mm * scale))
         ny = max(0, int(y_mm * scale))
@@ -198,17 +230,20 @@ class LaserPecker:
         power: int = 30,
         depth: int = 50,
         times: int = 1,
-        px: int = 4,
+        dpi: float | None = None,
         packed: bool = False,
         brightness: float = 0.0,
         contrast: float = 0.0,
         name: str = "laserpecker",
         progress=None,
     ) -> int:
-        """Dither, upload and start an engraving job. Returns the file ID."""
-        dpi = LP2_DPI[px]
+        """Dither, upload and start an engraving job. Returns the file ID.
+
+        ``dpi`` defaults to the model's coarsest resolution.
+        """
+        dpi = dpi or min(self.model.dpi_px)
         raster = image_to_raster(image, width_mm, dpi, packed=packed, brightness=brightness, contrast=contrast)
-        file_id = self.upload_raster(raster, x_mm, y_mm, dpi, px, name, progress)
+        file_id = self.upload_raster(raster, x_mm, y_mm, dpi, name, progress)
 
         scale = dpi / 25.4
         self.send(

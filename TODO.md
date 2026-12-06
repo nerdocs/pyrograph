@@ -117,8 +117,6 @@
 - No focus/Z control, no rotary UI, no device settings dialog — the declarative settings from
   `docs/architecture.md` are not built.
 - Engraving hands the worker a deep copy; a second job cannot be queued while one runs (no spooler).
-- The device profile is not read by the canvas: the work area comes from the document, so a document
-  larger than the machine bed is not flagged.
 - Autodetection covers USB only — LaserPecker serial ports and galvo boards; Bluetooth has a Scan button,
   because there is nothing to poll.
 - Autodetection only offers what it found; there is no setting for connecting to it straight away.
@@ -133,5 +131,3 @@
   fails the whole job with Pillow's `UnidentifiedImageError` reported as a device error. Refusing the one
   object and burning the rest would be friendlier, but silently dropping geometry from a job needs more
   thought than a `try` around the decode.
-- The canvas bed comes from the document, so an SVG larger than the machine draws a work area the LP2
-  does not have. The device profile knows the real size and is not consulted.

@@ -125,7 +125,7 @@ class DeviceWorker(QObject):
             return
         self._warn_if_guessed(self.device)
         self.opened.emit(self.device.profile)
-        if getattr(self.device, "free_mode", False):
+        if isinstance(self.device, LaserPeckerDevice) and self.device.free_mode:
             self.free_mode_found.emit()
         self._poll()
         self._timer.start()
@@ -158,12 +158,13 @@ class DeviceWorker(QObject):
         The work area follows the model, and a wrong one shifts every position on the bed — that must not
         happen silently.
         """
-        if not isinstance(device, LaserPeckerDevice) or device.model.matches(device.sw_version or -1):
+        if not isinstance(device, LaserPeckerDevice) or device.driver.model_recognised:
             return
-        if device.sw_version is None:
+        version = device.driver.sw_version
+        if version is None:
             reason = "it did not report a firmware version"
         else:
-            reason = f"firmware {device.sw_version} is not one PyroGraph knows"
+            reason = f"firmware {version} is not one PyroGraph knows"
         self.warned.emit(
             f"Could not tell which LaserPecker this is ({reason}); using the {device.profile.name} work "
             f"area of {device.profile.width_mm:g} × {device.profile.height_mm:g} mm. Positions may be off."
@@ -263,6 +264,10 @@ class DeviceWorker(QObject):
         large image — does not block the window either.
         """
         if self.device is None or self._busy:
+            return
+        off_bed = self.device.profile.outside(document.bounds())
+        if off_bed:
+            self.failed.emit(f"Not engraving: {off_bed}")
             return
         self._busy, self._stop = True, False
         self.busy.emit(True)

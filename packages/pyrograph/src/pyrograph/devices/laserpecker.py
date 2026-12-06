@@ -6,19 +6,9 @@ the work-mode numbers. Above this module a laser is a laser.
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 from laserpecker import models
-from laserpecker.imaging import packed
-from laserpecker.device import LaserPecker
-from laserpecker.protocol import (
-    ProtocolError,
-    Query,
-    WorkMode,
-    parse_version,
-    print_start,
-    query,
-)
+from laserpecker.device import IDENTIFY_TIMEOUT_S, LaserPecker
+from laserpecker.protocol import ProtocolError, Status, WorkMode, print_start
 from laserpecker.transport import MockTransport, TransportError
 
 from ..document import Rect
@@ -53,26 +43,6 @@ def profile_for_model(model: models.Model) -> DeviceProfile:
 LP2 = profile_for_model(models.LP2)
 LP5 = profile_for_model(models.LP5)
 
-#: How long to wait for the version reply when working out the model. Short, because a silent port
-#: must not hold up opening the connection; the status poll reports it offline right after.
-DETECT_TIMEOUT_S = 1.5
-
-
-def detect_model(driver: LaserPecker) -> tuple[models.Model, int | None]:
-    """Ask the device for its firmware version and look the model up.
-
-    Returns the model and the version it reported. A device that does not answer, or reports a version
-    no model claims, gets the LP2 — the one the protocol was verified on — and the caller can tell from the
-    version (``None``, or one :func:`~laserpecker.models.model_for_version` does not know) why.
-    """
-    try:
-        reply = driver.request(query(Query.VERSION), timeout=DETECT_TIMEOUT_S)
-        version = parse_version(reply).sw_version
-    except (TransportError, ProtocolError):
-        return models.LP2, None
-    return models.model_for_version(version) or models.LP2, version
-
-
 #: Shown while the device reports error 1, LDS' "not in a safe state and free mode is off". On an LP5 both
 #: an open front guard and an unplugged fan raise it, and it clears as soon as the cause is gone (measured,
 #: idle and framing alike). The fan also drops ``cover_conn`` to 0, so the two can be told apart; anything
@@ -82,7 +52,7 @@ UNSAFE_FAN = "Not in a safe state — is the fan plugged in?"
 FREE_MODE = "Free mode is on, which PyroGraph does not support"
 
 
-def blocked_reason(raw, free_mode: bool | None, model: models.Model) -> str:
+def blocked_reason(raw: Status, free_mode: bool | None, model: models.Model) -> str:
     """Why a LaserPecker in this status must not engrave, or empty when it may.
 
     Only for a model whose interlock has been checked (:attr:`~laserpecker.models.Model.safety_interlock`);
@@ -112,24 +82,21 @@ _STATE = {
 class LaserPeckerDevice:
     """Adapts the ``laserpecker`` driver to :class:`~pyrograph.devices.base.LaserDevice`."""
 
-    def __init__(self, driver: LaserPecker | None = None, model: models.Model | None = None) -> None:
-        """Wrap ``driver``. Without ``model``, the device is asked for its firmware version and the model
-        follows from that — the work area and resolutions differ between models, and guessing wrong
-        shifts every position on the bed."""
+    def __init__(self, driver: LaserPecker | None = None) -> None:
+        """Wrap ``driver``, whose model — asked of the device unless the driver was given one — decides the
+        work area and resolutions. Guessing wrong shifts every position on the bed, so whether the model
+        was recognised is :attr:`LaserPecker.model_recognised <laserpecker.device.LaserPecker.model_recognised>`."""
         self.driver = driver or LaserPecker()
-        self.sw_version: int | None = None
-        if model is None:
-            model, self.sw_version = detect_model(self.driver)
-        self.model = model
-        self.profile = profile_for_model(model)
-        self.free_mode = self._read_free_mode() if model.safety_interlock else None
+        self.model = self.driver.model
+        self.profile = profile_for_model(self.model)
+        self.free_mode = self._read_free_mode() if self.model.safety_interlock else None
         """Whether the device is in free mode (engraving allowed without the guard). PyroGraph does not
         support it on a model with a checked interlock: while it is on, no job may start. ``None`` if the
         device did not say, or on a model where it is not looked at."""
 
     def _read_free_mode(self) -> bool | None:
         try:
-            return bool(self.driver.settings(timeout=DETECT_TIMEOUT_S).get("free", 0))
+            return bool(self.driver.settings(timeout=IDENTIFY_TIMEOUT_S).get("free", 0))
         except (TransportError, ProtocolError):
             return None
 
@@ -163,20 +130,17 @@ class LaserPeckerDevice:
         self.driver.preview_stop()
 
     def run(self, job: RasterJob, name: str = "pyrograph", progress=None) -> None:
-        """Upload the raster and start engraving. Returns once the device has taken the job."""
-        px = self.model.dpi_px.get(job.dpi)
-        if px is None:
-            raise ValueError(
-                f"{self.profile.name} cannot engrave at {job.dpi} dpi; "
-                f"use one of {', '.join(str(d) for d in self.profile.dpi_steps)}"
-            )
+        """Upload the raster and start engraving. Returns once the device has taken the job.
+
+        Free mode is asked again first: it can be switched on at the machine or in the vendor app after
+        connecting, and the status poll only knows what was read then.
+        """
         ltype, frequency = self._laser_settings(job.params.laser_nm, job.params.frequency_khz)
-        if self.model.packed_rasters:
-            # An LP5 burns unpacked rasters wrongly on every other row; packed ones it burns right.
-            job = replace(job, raster=packed(job.raster))
-        file_id = self.driver.upload_raster(
-            job.raster, job.x_mm, job.y_mm, job.dpi, px, name, progress
-        )
+        if self.model.safety_interlock:
+            self.free_mode = self._read_free_mode()
+            if self.free_mode:
+                raise ValueError(f"Not engraving: {FREE_MODE} — switch it off in the vendor app or reconnect")
+        file_id = self.driver.upload_raster(job.raster, job.x_mm, job.y_mm, job.dpi, name, progress)
         self.driver.send(
             print_start(
                 file_id=file_id,

@@ -44,11 +44,11 @@ def _offset_to(box: Rect, target: Rect, edge: str) -> tuple[float, float]:
     return 0.0, (target.y + target.height / 2) - (box.y + box.height / 2)
 
 
-def align(document: Document, ids: list[str], edge: str) -> CommandGroup | None:
-    """Line the selection up on one edge — or centre a single object on the work area."""
+def align(document: Document, ids: list[str], edge: str, bed: Rect) -> CommandGroup | None:
+    """Line the selection up on one edge — or a single object on the machine's ``bed``."""
     if not ids:
         return None
-    target = _bounds(document, ids) if len(ids) > 1 else Rect(0, 0, document.width_mm, document.height_mm)
+    target = _bounds(document, ids) if len(ids) > 1 else bed
     commands = []
     for object_id in ids:
         dx, dy = _offset_to(document.object(object_id).bounds(), target, edge)
