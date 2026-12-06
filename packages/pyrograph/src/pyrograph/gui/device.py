@@ -530,7 +530,10 @@ class DevicePanel(QWidget):
         self.engrave_button = QPushButton("Engrave", clicked=self.engrave)
         self.pause_button = QPushButton("Pause", checkable=True)
         self.pause_button.toggled.connect(self.pause_requested)
-        self.abort_button = QPushButton("Abort", clicked=self.abort_requested)
+        self.abort_button = QPushButton("Abort")
+        # Connected, not passed as clicked=: PySide calls whatever clicked= is given, and a signal can't be
+        # called, so the button raised a TypeError and the abort never left the panel.
+        self.abort_button.clicked.connect(lambda: self.abort_requested.emit())
         self.progress = QProgressBar(textVisible=True)
         self.progress.setFormat("%p%")
         self.progress.hide()

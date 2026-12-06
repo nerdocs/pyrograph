@@ -1877,3 +1877,15 @@ def test_framing_outside_the_safe_zone_says_so_but_still_frames(app):
     panel.frame()
     assert notes == [OUTSIDE_SAFE_ZONE] and len(frames) == 2, "the centre is fine"
     panel.shutdown()
+
+
+def test_the_abort_button_reaches_the_worker(app):
+    """It used to raise "native Qt signal instance 'abort_requested' is not callable" and abort nothing."""
+    panel = DevicePanel()
+    heard: list[bool] = []
+    panel.abort_requested.connect(lambda: heard.append(True))
+    panel.abort_button.setEnabled(True)
+    panel.abort_button.click()
+    assert heard == [True]
+    panel.shutdown()
+

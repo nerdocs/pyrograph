@@ -70,6 +70,8 @@
   after a frame or a job. `wait_until_done` stops a held job with an error instead of waiting forever.
 - Vector header comment corrected: an 8K header fails because the LP5 reads the box as 0.1 mm and refuses
   anything past 1600 (error 6), not for an unknown reason.
+- Abort works: the button raised "native Qt signal instance 'abort_requested' is not callable" and never
+  reached the worker (it was passed as `clicked=`, which PySide calls).
 
 ## 0.2.0 — 2026-12-06
 
