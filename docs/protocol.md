@@ -133,7 +133,7 @@ Request: `func=0x00`, `data = [state, 0, 0, 0, 0]` (5 bytes, padding differs per
 | state | Returns | Parser |
 | --- | --- | --- |
 | 0 | working status | `WorkStatusResult`, §4.1 |
-| 1 | list of file IDs on SD card | 4-byte big-endian IDs from offset 5, stride 4 |
+| 1 | list of file IDs on SD card | 4-byte big-endian IDs from offset 5, stride 4. An LP5 lists none, before or after an upload |
 | 2 | device settings | `SettingResult`, §4.2 |
 | 3 | firmware version | `VersionResult`, §4.3 |
 | 5 | MAC address | bytes 7, 8, 9 (hex, last three octets) |
@@ -152,19 +152,19 @@ Request: `func=0x00`, `data = [state, 0, 0, 0, 0]` (5 bytes, padding differs per
 | Offset | Size | Field | Encoding |
 | --- | --- | --- | --- |
 | 0 | 1 | `state` | 1 start, 2 continue, 3 stop, 4 pause, 5 multi-file start, 6 start by name |
-| 1 | 1 | `laser` | laser power 1–100 (%) |
-| 2 | 1 | `depth` | **`101 - depth`** — the app calls the UI value "depth"/burn time |
+| 1 | 1 | `laser` | laser power 1–100 (%). Used for packed (`0x60`) bitmaps and G-code jobs; **ignored by an LP5 on unpacked (`0x10`) bitmaps** (§5.3) |
+| 2 | 1 | `depth` | **`101 - depth`** — the app calls the UI value "depth"/burn time. Bitmaps: dwell per dot, depth × 20 µs (LP2 and LP5). LP5 vector jobs: a speed curve, used only when `speed` is 0 |
 | 3 | 4 | `name` | file ID (see §5.1) |
 | 7 | 2 | `nx` | X origin **in pixels at the chosen DPI** |
 | 9 | 2 | `ny` | Y origin in pixels |
 | 11 | 1 | `custom` | 0 |
 | 12 | 1 | `times` | repeat count |
-| 13 | 1 | `ltype` | laser type: 0 = 450 nm blue, 1 = 1064 nm IR (LP4+) |
+| 13 | 1 | `ltype` | laser type: 0 = 450 nm blue, 1 = 1064 nm IR (LP4+; confirmed on an LP5) |
 | 14 | 2 | `obj_d` | rotary object diameter × 100 (mm) |
 | 16 | 1 | `precision` | acceleration class 1–5 (LX1/C1) |
 | 17 | 1 | `fan_speed` | one of 0 / 127 / 255; rpm = value × 168 + 25000 |
 | 18 | 1 | `frequency` | laser pulse frequency 26–60 kHz (LP5) |
-| 19 | 2 | `speed` | engraving speed mm/s, 0–15000 |
+| 19 | 2 | `speed` | engraving speed mm/s, 0–15000. LP5 G-code jobs move at exactly this (timed); 0 means "from `depth`", LDS' default. Bitmaps ignore it |
 | 21 | 1 | `mount` | 0 = USB stick, 1 = SD card |
 
 Pause/continue is sent with everything except `state` zeroed.
@@ -237,7 +237,9 @@ BLE and Web-Serial transports omit the CRC field. After `rev == 0` the raw firmw
 
 ### 3.8 `0xFF` — stop
 
-`data = [0, 0, 0, 0, 0]`. Sent before every file upload and to abort a preview.
+`data = [0, 0, 0, 0, 0]`. Sent before every file upload and to abort a preview. It also stops a running job
+at once (the beam stopped where it was, measured on an LP5) and clears a job the device holds (§4.1).
+On an LP5 it stops streamed GRBL G-code too, as a GRBL reset that zeroes the position.
 
 ---
 
@@ -250,16 +252,16 @@ Offsets below are **absolute frame offsets** (byte 0 = `0xAA`), exactly as LDS i
 | Offset | Field | Meaning |
 | --- | --- | --- |
 | 3 | `func` | must be 0 |
-| 4 | `mode` | operating state, **measured**: 1 = engraving (`rate` counts up), 2 = preview running, 5 = error, 6 = idle/finished. This is *not* the `DeviceMode` enum from the LDS renderer (plane/Z/rotary/…) — those values describe the configured attachment and are unrelated. |
-| 5 | `w_state` | working sub-state; measured: 0 fresh idle, 2 during preview, 255 after a preview ended. LDS treats `mode == 6 && w_state == 4` as "still running". |
-| 6 | `rate` | progress in percent |
+| 4 | `mode` | operating state, **measured**: 1 = engraving (`rate` counts up), 2 = preview running, 5 = error, 6 = idle/finished, 7 = asleep (LP5 standby, from a long press of its button; it ignores commands until woken there). This is *not* the `DeviceMode` enum from the LDS renderer (plane/Z/rotary/…) — those values describe the configured attachment and are unrelated. |
+| 5 | `w_state` | working sub-state; measured: 0 fresh idle, 1 engraving, 2 during preview, 255 after a job or preview ended, **4 paused or held**. LDS treats `w_state == 4` as paused. An LP5 holds a job it refuses to start (error 1): print start is acked, it beeps once, then `mode` 6 / `w_state` 4 with nothing burning, and it doesn't resume when the error clears; `0xFF` clears it. |
+| 6 | `rate` | progress in percent. On a bitmap it follows the burn; on an LP5 G-code (`0x20`) job it is the firmware's place in the file (87–93 % within half a second, ending at 93 %), so it says nothing about the burn |
 | 7 | `laser` | current power |
 | 8 | `speed` | current depth/speed setting |
 | 9 | `error` | error code, see below |
 | 11–14 | `name` | current file ID (32-bit BE) |
 | 15 | `temp` | temperature |
 | 17 | `z_connect` | Z-axis attached |
-| 18 | `print_times` | completed repeats |
+| 18 | `print_times` | **the pass that is burning**, counting from 1 (measured on an LP5, bitmap and G-code jobs); `rate` restarts each pass. The first poll after a start can still show the previous job's value |
 | 19 | `angle` | tilt angle |
 | 20 | `m_state` | motion state |
 | 21 | `r_conn` | rotary attached |
@@ -278,12 +280,12 @@ Error codes (index into LDS' `DeviceError`):
 | Code | Meaning |
 | --- | --- |
 | 0 | no error |
-| 1 | not in a safe state and free mode is off |
+| 1 | not in a safe state and free mode is off. LP5: front guard open or fan unplugged (`cover_conn` 0 for the fan); the firmware refuses to start a job while it is set. Can show for a poll or two after a frame or job and clear by itself. On an LP2 it appears after boot and engraving works regardless |
 | 2 | print exceeds work area |
 | 3 | laser temperature alarm |
 | 4 | device moved during print |
 | 5 | laser obstructed during print |
-| 6 | print data error |
+| 6 | print data error. LP5: a G-code header whose box is out of range (§5.2), or a line its GRBL rejects |
 | 7 | file index query error |
 | 8 | gyroscope self-test error |
 | 9 | flash self-test error |
@@ -373,7 +375,14 @@ Path header (`genPathDataCommand`): `[0x30, w(2), h(2), fileId(4), –, nx(2 at 
 dataLen(4 at 18), name(34…)]`.
 
 G-code header (`genGcodeDataCommand`): `[0x20, w(2), h(2), fileId(4), gcodeNums(4 at 9), nx(2 at 13),
-ny(2 at 15), dpi(2 at 17), name(34…)]`.
+ny(2 at 15), dpi(2 at 17), name(34…)]`. `gcodeNums` is `gcode.split("\n").length`; the payload is the G-code
+as plain text, in the device's millimetres.
+
+**An LP5 reads `w`, `h`, `nx`, `ny` as 0.1 mm whatever `dpi` says** (it never reads the dpi field), and
+refuses the job with error 6, one beep and nothing burnt, when `nx + w > 1600` or `ny + h > 1600`
+(firmware 8.0.9, and measured). So give the box at 254 dpi (10 px/mm), as LDS always does for vector
+layers: it offers them no resolution. The file's own `F` and `S` only mean "move" and "laser on": speed
+and power come from print start.
 
 ### 5.3 Raster payload
 
@@ -390,6 +399,15 @@ Whether the device accepts the compressed form depends on the firmware: `support
 `getVersionKey(version, supportDitheringRange, true)`, which answers *compress* when the range is empty —
 so it sends an LP5, whose entry has no range, packed rasters. **An LP5 must get them packed**: its unpacked
 runner is broken (§7, "LP5 rasters go packed").
+
+**On an unpacked (`0x10`) raster the byte is a power level, not just on/off.** An LP5 fires each dot at
+`255 − value` there and ignores print start's power (firmware 8.0.9; on the machine, power 3 and power 50
+burnt the same, while a grey ramp burnt lighter patch by patch with both lasers). Dots at output 15 or less
+are skipped. LDS uses that only for its 2.5D mode: `image_to_relief_buf` (run the same way) returns real
+grey levels, and LDS turns compression off for it. Every other LDS image mode, "Grey" included, is dithered
+to 0/255 and sent packed, where print start's power applies. The driver can write a power into unpacked
+pixels (`imaging.with_dot_power`) for a future grey mode; ordinary LP5 images go packed. What the LP2 does
+with the byte is unknown.
 
 The exact dither *kernel* inside the WASM is not bit-identical to a textbook Floyd-Steinberg: on a horizontal
 grey ramp roughly 30 % of the pixels differ, the WASM output being shifted by about one pixel. Only the
@@ -578,8 +596,13 @@ The driver sends LP5 rasters packed (`Model.packed_rasters`); the LP2 keeps `0x1
 
 ## 8. Open questions
 
-* Semantics of `w_state` beyond "4 = running".
+* `w_state` values other than 0, 1, 2, 4 and 255.
 * Exact meaning of the `mode` byte in the raster header (export mode; only 0 observed for LP2).
 * Whether LP2 firmware accepts `0x60` (bit-packed) payloads — the version range suggests yes for ≥ 3.15.
+* What the LP2 does with print start's power and with grey bitmap values (the LP5 is measured, §5.3).
 * The line/fill format (6 bytes per line) has not been decoded; it is only needed for vector fills.
-* No frame was captured from real hardware yet — all reply offsets come from the LDS parsers.
+* The path format (`0x30`), which LDS uses for LP5 vectors; G-code files (`0x20`) do the same job and are
+  readable.
+* Status, version, settings and print replies have been captured from an LP2 and an LP5; the less common
+  replies still come from the LDS parsers only. The LP5 findings are written up in more detail, with
+  firmware addresses, in the separate laserpecker-lp5 notes.

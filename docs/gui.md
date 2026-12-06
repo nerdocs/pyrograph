@@ -164,6 +164,16 @@ The values belong to one unit's optics, so they are kept per machine in the sett
 name the machine reports (`LP5-CE4B32`), or the model's name where it reports none. They are not part of
 the document. Tests never see the real settings: `conftest.py` points every test at a file of its own.
 
+## The safe zone
+
+An LP5 takes coordinates over its 120 × 160 mm best area, but in that rectangle's outer corners its beam
+can't reach the bed (a burnt outline faded out there), and its firmware only clamps to the rectangle. So
+where a profile has a `safe_zone`, the canvas draws it instead of the plain best-area rectangle: LDS'
+"optimal laser engraving area", straight along the middle 60 % of each side with curved corners
+(`devices.laserpecker.rounded_zone`). Framing a box whose corners leave it puts LDS' note in the status bar
+for a while and frames anyway, as LDS does; nothing refuses. Whether LDS' curves are tight enough is still
+to be tested on the machine.
+
 ## The device, off the GUI thread
 
 Every driver call blocks: connecting waits for a handshake, an upload runs for minutes. They all run on
@@ -186,6 +196,19 @@ idle for a moment, so the wait loop waits for the first *running* before an idle
 "finished" — otherwise the panel frees its buttons while the head is moving, and a two-layer document
 uploads its second layer on top of one that is still burning. A pause does not end the wait either: a
 paused machine has not finished, it is waiting. A device that never starts at all is given five seconds.
+
+**The pause button follows the machine.** A job can be paused without anyone pressing Pause here: an LP5
+holds a job it refuses to start (guard open, fan out) and never resumes it by itself. While a job runs, the
+toggle is set from the machine's state, as LDS does, so Resume is one press away and Stop clears it.
+
+**A block has to hold before it counts.** An LP5 reports a stale error 1 for a poll or two right after a
+frame or a job, with the guard shut. Read once, that would refuse a job at the start or stop one mid-burn
+for nothing, so the worker needs three replies in a row saying blocked, a few hundred milliseconds apart at
+the start. The machine itself refuses to start a job while error 1 holds, so the wait costs no safety.
+
+**No percentage where there isn't one.** On an LP5 vector job the status percentage is the firmware's place
+in the G-code file, 87–93 % within half a second, so the adapter reports none. The bar turns into a busy
+one and its label carries what is known: "engraving Logo, pass 2 of 3 — 1:15".
 
 **One question before unsaved work is discarded.** New, Open and Import all replace the whole document, so
 all three ask the same question closing does. Whether there is anything to ask about comes from the undo
