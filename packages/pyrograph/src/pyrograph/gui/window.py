@@ -75,6 +75,7 @@ class MainWindow(QMainWindow):
 
         self.layers.changed.connect(self._changed)
         self.layers.current_changed.connect(self._layer_selected)
+        self.layers.objects_selected.connect(self.canvas.set_selection)
         self.device.ready_changed.connect(self._device_ready)
         self.device.machine_opened.connect(self._machine_opened)
         self.canvas.edit_requested.connect(self.apply)
@@ -336,6 +337,7 @@ class MainWindow(QMainWindow):
 
     def _selection_changed(self) -> None:
         self.properties.show_selection(self.canvas.selection)
+        self.layers.show_selection(self.canvas.selection)
         selected = bool(self.canvas.selection)
         for action in self._selection_actions:
             action.setEnabled(selected)

@@ -10,15 +10,22 @@ step behind. Enter or leaving the field applies it at once.
 
 The layer list is also the job: engraving burns every visible layer in order, top of the list first, each
 as its own run on the machine. Reordering the list reorders the job.
+
+Each layer opens to show its objects, in the document's own order: the first is at the bottom of the
+stack, drawn under the others, like the first layer. That is the order a subtraction reads too (see
+:mod:`pyrograph.document.boolean`): the object highest in the list is the one cut. Selecting objects here
+selects them on the canvas and the other way round. They can be moved up and down the list, or dragged
+into another layer, which changes how they burn.
 """
 
 from __future__ import annotations
 
 from dataclasses import replace
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon, QPixmap
+from PySide6.QtCore import QItemSelectionModel, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QIcon, QPalette, QPixmap
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QColorDialog,
     QComboBox,
@@ -28,11 +35,11 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
-    QListWidget,
-    QListWidgetItem,
     QMessageBox,
     QSpinBox,
     QToolButton,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -42,14 +49,20 @@ from ..job import wants_raster
 from ..document import (
     LAYER_COLOURS,
     AddLayer,
+    CommandGroup,
     Document,
+    DocumentObject,
     ImageObject,
     Layer,
     MoveLayer,
+    MoveObject,
     RemoveLayer,
+    RemoveObject,
     SetLayerFields,
     SetLayerParams,
     SetLayerVisible,
+    SetObjectFields,
+    TextObject,
     UndoStack,
 )
 
@@ -71,6 +84,78 @@ def _swatch(colour: str) -> QIcon:
     return QIcon(pixmap)
 
 
+ROLE = Qt.ItemDataRole.UserRole
+"""Where an item keeps what it stands for: a layer's index, or an object's id."""
+
+LABEL_CHARS = 24
+
+
+def object_label(obj: DocumentObject) -> str:
+    """How an object is listed: its name, or for a text without one, the text itself."""
+    if obj.name:
+        label = obj.name
+    elif isinstance(obj, TextObject):
+        text = " ".join(obj.text.split())
+        label = f"“{text[:LABEL_CHARS]}{'…' if len(text) > LABEL_CHARS else ''}”"
+    elif isinstance(obj, ImageObject):
+        label = "Image"
+    else:
+        label = "Path"
+    return f"{label} (locked)" if obj.locked else label
+
+
+def _reordered(order: list, chosen: set, step: int) -> list:
+    """``order`` with every chosen entry moved one place (``step`` -1: towards the front of the list),
+    hopping over the entries that are not chosen. Chosen entries already at the end stay put, and so do
+    the ones queued up behind them."""
+    order = list(order)
+    indices = range(1, len(order)) if step < 0 else range(len(order) - 2, -1, -1)
+    for i in indices:
+        j = i + step
+        if order[i] in chosen and order[j] not in chosen:
+            order[i], order[j] = order[j], order[i]
+    return order
+
+
+def _layer_moves(current: list, wanted: list) -> list[MoveLayer]:
+    """The :class:`MoveLayer` steps that turn the order ``current`` into ``wanted``."""
+    moves, order = [], list(current)
+    for i, entry in enumerate(wanted):
+        j = order.index(entry)
+        if j != i:
+            moves.append(MoveLayer(j, i))
+            order.insert(i, order.pop(j))
+    return moves
+
+
+class LayerTree(QTreeWidget):
+    """The layer list, each layer with its objects under it.
+
+    Drag and drop is the panel's to carry out, as commands: a drop only reports where it landed. Qt never
+    moves an item itself, so the tree can only ever show what the document holds.
+    """
+
+    dropped = Signal(object, object)
+    """Something was dropped here: the item it landed on (``None`` for empty space), and where on it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setHeaderHidden(True)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+
+    def dropEvent(self, event) -> None:
+        target = self.itemAt(event.position().toPoint())
+        position = self.dropIndicatorPosition()
+        # Ignored as far as Qt is concerned, so it removes nothing from where the drag began.
+        event.setDropAction(Qt.DropAction.IgnoreAction)
+        event.accept()
+        # Later, not now: the panel rebuilds the tree after the move, which must not happen while Qt is
+        # still in the middle of the drop.
+        QTimer.singleShot(0, lambda: self.dropped.emit(target, position))
+
+
 class LayerPanel(QWidget):
     """Layer list with visibility checkboxes, plus the parameter form for the selected layer."""
 
@@ -80,18 +165,35 @@ class LayerPanel(QWidget):
     current_changed = Signal(int)
     """Another layer was selected. New objects go into it."""
 
+    objects_selected = Signal(list)
+    """Objects were selected in the list: the canvas should select the same."""
+
     def __init__(self) -> None:
         super().__init__()
         self._document: Document | None = None
         self._undo: UndoStack | None = None
         self._loading = False
+        self._syncing = False
+        """Set while the tree is being changed from here, so its signals are not taken for the user's."""
+        self._row = -1
+        self._selected: list[str] = []
+        """The ids of the objects selected, as last told by the canvas or picked here."""
+        self._expanded: set[int] = set()
+        """The layers shown open, by identity: the same layer keeps it after moving or undo."""
 
-        self._list = QListWidget()
-        self._list.currentRowChanged.connect(self._show_params)
-        self._list.currentRowChanged.connect(self.current_changed)
-        self._list.itemChanged.connect(self._toggle_visible)
-        self._list.itemDoubleClicked.connect(lambda _item: self.rename_layer())
-        self._list.setToolTip("Layers burn from the top of the list down. Double-click to rename.")
+        self.tree = LayerTree()
+        self.tree.currentItemChanged.connect(self._current_item_changed)
+        self.tree.itemSelectionChanged.connect(self._tree_selection_changed)
+        self.tree.itemChanged.connect(self._toggle_visible)
+        self.tree.itemDoubleClicked.connect(self._double_clicked)
+        self.tree.itemExpanded.connect(lambda item: self._remember_expanded(item, True))
+        self.tree.itemCollapsed.connect(lambda item: self._remember_expanded(item, False))
+        self.tree.dropped.connect(self.drop)
+        self.tree.setToolTip(
+            "Layers burn from the top of the list down. Open one to see its objects, listed bottom of the "
+            "stack first: in a subtraction, the highest one selected is the one cut.\n\n"
+            "Drag objects to reorder them or move them to another layer. Double-click to rename."
+        )
 
         def button(text: str, tip: str, slot) -> QToolButton:
             widget = QToolButton(text=text, autoRaise=True)
@@ -100,10 +202,10 @@ class LayerPanel(QWidget):
             return widget
 
         self.add_button = button("+", "Add a layer below the selected one", self.add_layer)
-        self.remove_button = button("−", "Delete the selected layer and everything on it", self.remove_layer)
-        self.up_button = button("▲", "Burn this layer earlier", lambda: self.move_layer(-1))
-        self.down_button = button("▼", "Burn this layer later", lambda: self.move_layer(1))
-        self.rename_button = button("Rename", "Rename the selected layer", self.rename_layer)
+        self.remove_button = button("−", "Delete the selected layer and everything on it", self.remove)
+        self.up_button = button("▲", "Burn this layer earlier", lambda: self.move_up_or_down(-1))
+        self.down_button = button("▼", "Burn this layer later", lambda: self.move_up_or_down(1))
+        self.rename_button = button("Rename", "Rename the selected layer", self.rename)
         self.colour_button = button("Colour", "The colour the layer is drawn in on the canvas", self.pick_colour)
         buttons = QHBoxLayout()
         buttons.setContentsMargins(0, 0, 0, 0)
@@ -208,7 +310,7 @@ class LayerPanel(QWidget):
 
         layout = QVBoxLayout(self)
         layout.addWidget(order)
-        layout.addWidget(self._list)
+        layout.addWidget(self.tree)
         layout.addLayout(buttons)
         layout.addWidget(box)
         self._enable(False)
@@ -220,45 +322,186 @@ class LayerPanel(QWidget):
         self.reload()
 
     def reload(self) -> None:
-        """Rebuild the list from the document — after loading, importing, undo or redo."""
+        """Rebuild the tree from the document — after loading, importing, undo or redo.
+
+        What was open stays open, and the selected layer and objects stay selected, as long as they are
+        still there.
+        """
         if self._document is None:
             return
-        row = self._list.currentRow()
-        # Silenced while rebuilding: clearing the list walks the current row across items that are about
-        # to go, and announcing those rows would show the parameters of a layer that no longer exists.
-        self._list.blockSignals(True)
+        row = self.current_index
+        current = self.tree.currentItem()
+        current_id = current.data(0, ROLE) if current is not None and current.parent() is not None else None
+        self._syncing = True
         try:
-            self._list.clear()
-            for layer in self._document.layers:
-                kind = "raster" if self.is_raster(layer) else "vector"
-                item = QListWidgetItem(_swatch(layer.colour), f"{layer.name} ({len(layer.objects)}) · {kind}")
-                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                item.setCheckState(Qt.CheckState.Checked if layer.visible else Qt.CheckState.Unchecked)
-                self._list.addItem(item)
-            row = min(max(row, 0), self._list.count() - 1)
-            self._list.setCurrentRow(row)
+            self.tree.clear()
+            alive = set()
+            for index, layer in enumerate(self._document.layers):
+                alive.add(id(layer))
+                self.tree.addTopLevelItem(self._layer_item(index, layer))
+            self._expanded &= alive
+            for index, layer in enumerate(self._document.layers):
+                if id(layer) in self._expanded:
+                    self.tree.topLevelItem(index).setExpanded(True)
+            row = min(max(row, 0), self.tree.topLevelItemCount() - 1)
+            item = self._object_item(current_id) if current_id else None
+            if item is None and row >= 0:
+                item = self.tree.topLevelItem(row)
+            if item is not None:
+                self.tree.setCurrentItem(item, 0, QItemSelectionModel.SelectionFlag.NoUpdate)
+            self._select_objects(self._selected)
+            if not self._selected and item is not None and item.parent() is None:
+                item.setSelected(True)
         finally:
-            self._list.blockSignals(False)
+            self._syncing = False
+        self._row = row
         self._show_params(row)
         self.current_changed.emit(row)
+
+    def _layer_item(self, index: int, layer: Layer) -> QTreeWidgetItem:
+        kind = "raster" if self.is_raster(layer) else "vector"
+        item = QTreeWidgetItem([f"{layer.name} ({len(layer.objects)}) · {kind}"])
+        item.setIcon(0, _swatch(layer.colour))
+        item.setData(0, ROLE, index)
+        flags = Qt.ItemFlag
+        item.setFlags(
+            flags.ItemIsEnabled
+            | flags.ItemIsSelectable
+            | flags.ItemIsUserCheckable
+            | flags.ItemIsDragEnabled
+            | flags.ItemIsDropEnabled
+        )
+        item.setCheckState(0, Qt.CheckState.Checked if layer.visible else Qt.CheckState.Unchecked)
+        greyed = self.palette().color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text)
+        for obj in layer.objects:
+            child = QTreeWidgetItem([object_label(obj)])
+            child.setData(0, ROLE, obj.id)
+            # What the canvas cannot select, the list cannot either: an object on a hidden layer, or a
+            # locked one. Selecting it here would select nothing there.
+            if layer.visible and not obj.locked:
+                child.setFlags(flags.ItemIsEnabled | flags.ItemIsSelectable | flags.ItemIsDragEnabled)
+            else:
+                child.setFlags(flags.ItemIsEnabled)
+                child.setForeground(0, greyed)
+            item.addChild(child)
+        return item
+
+    def _object_item(self, object_id: str) -> QTreeWidgetItem | None:
+        for row in range(self.tree.topLevelItemCount()):
+            layer = self.tree.topLevelItem(row)
+            for i in range(layer.childCount()):
+                if layer.child(i).data(0, ROLE) == object_id:
+                    return layer.child(i)
+        return None
+
+    def _remember_expanded(self, item: QTreeWidgetItem, expanded: bool) -> None:
+        if self._syncing or item.parent() is not None or self._document is None:
+            return
+        layer = self._document.layers[self.tree.indexOfTopLevelItem(item)]
+        if expanded:
+            self._expanded.add(id(layer))
+        else:
+            self._expanded.discard(id(layer))
+
+    def expand_layer(self, index: int, expanded: bool = True) -> None:
+        self.tree.topLevelItem(index).setExpanded(expanded)
+
+    # ------------------------------------------------------------------ selection
+
+    def select_layer(self, index: int) -> None:
+        """Make ``index`` the current layer, the one whose settings are shown and that new objects go
+        into. Selected objects stay selected."""
+        item = self.tree.topLevelItem(index)
+        if item is not None:
+            self.tree.setCurrentItem(item, 0, QItemSelectionModel.SelectionFlag.NoUpdate)
+
+    def _current_item_changed(self, current: QTreeWidgetItem | None, _previous) -> None:
+        if current is None:
+            row = -1
+        else:
+            layer = current.parent() or current
+            row = self.tree.indexOfTopLevelItem(layer)
+        if row != self._row and not self._syncing:
+            self._row = row
+            self._show_params(row)
+            self.current_changed.emit(row)
+        self._update_buttons()
+
+    def _tree_selection_changed(self) -> None:
+        if self._syncing:
+            return
+        self._selected = self.selected_objects()
+        self.objects_selected.emit(list(self._selected))
+        self._update_buttons()
+
+    def selected_objects(self) -> list[str]:
+        """The ids of the objects selected in the tree, in document order."""
+        return [item.data(0, ROLE) for item in self._items_in_order() if item.parent() is not None]
+
+    def _items_in_order(self) -> list[QTreeWidgetItem]:
+        """The selected items, top of the tree first (Qt hands them over in the order they were clicked)."""
+        chosen = set(map(id, self.tree.selectedItems()))
+        found = []
+        for row in range(self.tree.topLevelItemCount()):
+            layer = self.tree.topLevelItem(row)
+            if id(layer) in chosen:
+                found.append(layer)
+            found += [layer.child(i) for i in range(layer.childCount()) if id(layer.child(i)) in chosen]
+        return found
+
+    def show_selection(self, ids: list[str]) -> None:
+        """Select these objects in the tree, as the canvas has. Layers keep their open or closed state."""
+        self._selected = list(ids)
+        self._syncing = True
+        try:
+            self._select_objects(ids)
+        finally:
+            self._syncing = False
+        self._update_buttons()
+
+    def _select_objects(self, ids: list[str]) -> None:
+        wanted = set(ids)
+        for row in range(self.tree.topLevelItemCount()):
+            layer = self.tree.topLevelItem(row)
+            if wanted:
+                layer.setSelected(False)
+            for i in range(layer.childCount()):
+                child = layer.child(i)
+                child.setSelected(child.data(0, ROLE) in wanted)
 
     # ------------------------------------------------------------------ the layer stack
 
     def _update_buttons(self) -> None:
-        row, count = self.current_index, self._list.count()
+        """The buttons work on the selected objects when there are any, on the current layer otherwise."""
+        row, count = self.current_index, self.tree.topLevelItemCount()
+        objects = self.selected_objects() if self._document is not None else []
         self.add_button.setEnabled(self._document is not None)
-        self.remove_button.setEnabled(row >= 0 and count > 1)
-        self.up_button.setEnabled(row > 0)
-        self.down_button.setEnabled(0 <= row < count - 1)
-        self.rename_button.setEnabled(row >= 0)
         self.colour_button.setEnabled(row >= 0)
+        if objects:
+            self.remove_button.setEnabled(True)
+            self.up_button.setEnabled(bool(self._object_moves(objects, -1)))
+            self.down_button.setEnabled(bool(self._object_moves(objects, 1)))
+            self.rename_button.setEnabled(len(objects) == 1)
+            self.remove_button.setToolTip("Delete the selected objects")
+            self.up_button.setToolTip("Move the selected objects up the list: further back in the stack")
+            self.down_button.setToolTip("Move the selected objects down the list: further forward in the stack")
+            self.rename_button.setToolTip("Rename the selected object")
+        else:
+            self.remove_button.setEnabled(row >= 0 and count > 1)
+            self.up_button.setEnabled(row > 0)
+            self.down_button.setEnabled(0 <= row < count - 1)
+            self.rename_button.setEnabled(row >= 0)
+            self.remove_button.setToolTip("Delete the selected layer and everything on it")
+            self.up_button.setToolTip("Burn this layer earlier")
+            self.down_button.setToolTip("Burn this layer later")
+            self.rename_button.setToolTip("Rename the selected layer")
 
     def _execute(self, command, select: int | None = None) -> None:
         self._undo.execute(command)
         self.changed.emit()  # the window redraws and reloads this list
         if select is not None:
             self.reload()  # harmless if the window already did; needed when nobody listens
-            self._list.setCurrentRow(select)
+            self.select_layer(select)
 
     def _new_name(self) -> str:
         taken = {layer.name for layer in self._document.layers}
@@ -308,6 +551,135 @@ class LayerPanel(QWidget):
         if self._document is None or row < 0 or not 0 <= target < len(self._document.layers):
             return
         self._execute(MoveLayer(row, target), select=target)
+
+    def move_up_or_down(self, step: int) -> None:
+        """What the arrow buttons do: move the selected objects if there are any, else the layer."""
+        if self.selected_objects():
+            self.move_objects(step)
+        else:
+            self.move_layer(step)
+
+    def _object_moves(self, ids: list[str], step: int) -> list[MoveObject]:
+        """The moves that shift the objects ``ids`` one place up (``step`` -1) or down their layers."""
+        moves = []
+        chosen = set(ids)
+        for index, layer in enumerate(self._document.layers):
+            order = [obj.id for obj in layer.objects]
+            if not chosen & set(order):
+                continue
+            wanted = _reordered(order, chosen, step)
+            for i, object_id in enumerate(wanted):
+                if order[i] != object_id:
+                    moves.append(MoveObject(object_id, index, i))
+                    order.insert(i, order.pop(order.index(object_id)))
+        return moves
+
+    def move_objects(self, step: int) -> None:
+        """Move the selected objects one place up (``step`` -1) or down their layers' lists, together."""
+        if self._document is None:
+            return
+        moves = self._object_moves(self.selected_objects(), step)
+        if moves:
+            self._execute(CommandGroup(moves))
+
+    def drop(self, target: QTreeWidgetItem | None, position) -> None:
+        """Carry out a drag that ended on ``target``, above, on or below it as ``position`` says.
+
+        Layers dropped go before or after the layer they land on. Objects go before or after the object
+        they land on; dropped on a layer, they go to the top of its list, and dropped on empty space, to
+        the end of the last layer.
+        """
+        if self._document is None:
+            return
+        Position = QAbstractItemView.DropIndicatorPosition
+        items = self._items_in_order()
+        layer_items = [item for item in items if item.parent() is None]
+        object_items = [item for item in items if item.parent() is not None]
+        if not items or (layer_items and object_items):
+            return
+        layers = self._document.layers
+        if target is not None and target.parent() is not None:
+            target_layer = self.tree.indexOfTopLevelItem(target.parent())
+            target_row = target.parent().indexOfChild(target)
+        elif target is not None:
+            target_layer, target_row = self.tree.indexOfTopLevelItem(target), None
+        else:
+            target_layer, target_row = len(layers) - 1, None
+
+        if layer_items:
+            moving = [layers[self.tree.indexOfTopLevelItem(item)] for item in layer_items]
+            if target is None:
+                at = len(layers)
+            elif target_row is None and position == Position.AboveItem:
+                at = target_layer
+            else:
+                at = target_layer + 1
+            rest = [layer for layer in layers if all(layer is not m for m in moving)]
+            before = sum(1 for layer in layers[:at] if all(layer is not m for m in moving))
+            wanted = rest[:before] + moving + rest[before:]
+            moves = _layer_moves(list(layers), wanted)
+            current = self._current_layer()
+            if moves:
+                select = next(i for i, layer in enumerate(wanted) if layer is current)
+                self._execute(CommandGroup(moves), select=select)
+            return
+
+        ids = [item.data(0, ROLE) for item in object_items]
+        if target is None:
+            at = len(layers[target_layer].objects)
+        elif target_row is not None:
+            at = target_row + (1 if position == Position.BelowItem else 0)
+        elif position == Position.AboveItem and target_layer > 0:
+            # Above a layer's row is the end of the layer before it.
+            target_layer -= 1
+            at = len(layers[target_layer].objects)
+        else:
+            at = 0
+        objects = layers[target_layer].objects
+        rest = [obj.id for obj in objects if obj.id not in ids]
+        before = sum(1 for obj in objects[:at] if obj.id not in ids)
+        if rest[:before] + ids + rest[before:] == [obj.id for obj in objects]:
+            return  # dropped where they already were
+        # All of them to the end of the target layer first, in order, then each into its place: the
+        # positions are then easy to work out, whichever layers they came from.
+        moves = [MoveObject(object_id, target_layer) for object_id in ids]
+        moves += [MoveObject(object_id, target_layer, before + n) for n, object_id in enumerate(ids)]
+        self._execute(CommandGroup(moves), select=target_layer)
+
+    def remove(self) -> None:
+        """What the minus button does: delete the selected objects if there are any, else the layer."""
+        ids = self.selected_objects()
+        if ids:
+            self._execute(CommandGroup([RemoveObject(i) for i in ids]))
+        else:
+            self.remove_layer()
+
+    def rename(self) -> None:
+        """What the rename button does: rename the selected object if there is one, else the layer."""
+        ids = self.selected_objects()
+        if len(ids) == 1:
+            self.rename_object(ids[0])
+        else:
+            self.rename_layer()
+
+    def _double_clicked(self, item: QTreeWidgetItem, _column: int) -> None:
+        if item.parent() is None:
+            self.rename_layer()
+        else:
+            self.rename_object(item.data(0, ROLE))
+
+    def rename_object(self, object_id: str, name: str | None = None) -> None:
+        """Name an object; without ``name``, ask for one. An empty name goes back to the default label."""
+        if self._document is None:
+            return
+        obj = self._document.object(object_id)
+        if name is None:
+            name, ok = QInputDialog.getText(self, "Rename object", "Name", text=obj.name)
+            if not ok:
+                return
+        name = name.strip()
+        if name != obj.name:
+            self._execute(SetObjectFields(object_id, {"name": name}))
 
     def rename_layer(self, name: str | None = None) -> None:
         """Rename the selected layer; without ``name``, ask for one."""
@@ -395,7 +767,11 @@ class LayerPanel(QWidget):
 
     @property
     def current_index(self) -> int:
-        return self._list.currentRow()
+        """The current layer: the one selected, or the one holding the object selected."""
+        item = self.tree.currentItem()
+        if item is None:
+            return -1
+        return self.tree.indexOfTopLevelItem(item.parent() or item)
 
     def _enable(self, on: bool) -> None:
         for field in (*self._fields, self.laser, self.frequency, self.force_raster):
@@ -575,9 +951,12 @@ class LayerPanel(QWidget):
         self._undo.execute(SetLayerParams(self.current_index, params))
         self.changed.emit()
 
-    def _toggle_visible(self, item: QListWidgetItem) -> None:
-        if self._loading or self._undo is None:
+    def _toggle_visible(self, item: QTreeWidgetItem, _column: int = 0) -> None:
+        if self._loading or self._syncing or self._undo is None or item.parent() is not None:
             return
-        visible = item.checkState() is Qt.CheckState.Checked
-        self._undo.execute(SetLayerVisible(self._list.row(item), visible))
+        index = self.tree.indexOfTopLevelItem(item)
+        visible = item.checkState(0) is Qt.CheckState.Checked
+        if visible == self._document.layers[index].visible:
+            return  # something else about the item changed
+        self._undo.execute(SetLayerVisible(index, visible))
         self.changed.emit()

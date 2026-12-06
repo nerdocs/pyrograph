@@ -56,6 +56,9 @@
   handling, which the tools bypass, so it zoomed around a stale point, usually a corner. The canvas now
   extends a bed's size beyond the bed so the view can always scroll to keep the pointer's spot in place,
   and Fit to window fits the bed itself.
+- Layers open to list their objects. Selecting one there selects it on the canvas and the other way round;
+  objects can be moved up and down their layer, dragged into another layer, renamed and deleted from the
+  list, and layers can be dragged into a new order.
 
 ## 0.2.0 — 2026-12-06
 

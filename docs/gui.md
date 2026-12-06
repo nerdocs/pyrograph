@@ -30,7 +30,7 @@ Qt Widgets (PySide6), started with `pyrograph-gui [file.pyg]`.
 | `gui/canvas.py` | The work area as a `QGraphicsScene`, the selection, snapping |
 | `gui/tools.py` | What a press and a drag mean — one class per mouse mode |
 | `gui/rulers.py` | Millimetre scales, and the widget that puts them around the canvas |
-| `gui/layers.py` | Layer stack (add, delete, reorder, rename, colour) and the laser parameters of the selected layer |
+| `gui/layers.py` | Layer stack with each layer's objects (add, delete, reorder, drag between layers, rename, colour) and the laser parameters of the selected layer |
 | `gui/properties.py` | Exact position, size, layer, fill and outline of the selection; text content, font and spacing |
 | `gui/device.py` | Connecting, framing, engraving — on a worker thread |
 | `gui/arrange.py` | Align, distribute, mirror, rotate, array — each returns a command |
@@ -137,6 +137,20 @@ Subtract cuts the bottom-most selected shape with everything above it, whatever 
 so knockout text is a filled plate with the text placed on top, both selected, Subtract. The result takes the
 bottom shape's place, layer, fill and outline, and the whole change is one undo step. Text becomes outlines
 (it asks first); bitmaps and open lines have no area and are refused with a message.
+
+## The layer list
+
+Each layer opens to list its objects, in the document's order: the first is the bottom of the stack, the
+same way the first layer is drawn under the others. So the list reads the way Subtract does: of the objects
+selected, the highest in the list is the one cut. Selection is shared with the canvas both ways.
+
+The panel's buttons act on the selected objects when there are any and on the current layer otherwise:
+▲ ▼ move objects one place within their layer, − deletes them, Rename names one. Dragging moves objects
+anywhere: above or below another object, onto a layer (to the top of its list), or into another layer
+entirely, which changes the settings they burn with. Dragging a layer row reorders the layers. Every move
+is a `MoveObject` or `MoveLayer` command; the tree never moves its own items, it is rebuilt from the
+document. Objects on a hidden layer, and locked ones, are listed greyed out and cannot be selected, as on
+the canvas.
 
 ## Laser alignment
 

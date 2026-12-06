@@ -28,6 +28,7 @@ from pyrograph.document import (  # noqa: E402
     PathObject,
     Point,
     Rect,
+    SetObjectFields,
     Transform,
 )
 from pyrograph.gui import arrange  # noqa: E402
@@ -103,11 +104,11 @@ def test_layer_edit_goes_through_the_undo_stack(window):
 
 
 def test_visibility_toggle_is_undoable(window):
-    window.layers._list.item(0).setCheckState(Qt.CheckState.Unchecked)
+    window.layers.tree.topLevelItem(0).setCheckState(0, Qt.CheckState.Unchecked)
     assert window.document.layers[0].visible is False
     window.undo()
     assert window.document.layers[0].visible is True
-    assert window.layers._list.item(0).checkState() is Qt.CheckState.Checked
+    assert window.layers.tree.topLevelItem(0).checkState(0) is Qt.CheckState.Checked
 
 
 def test_engraving_runs_against_the_mock_device(app, window):
@@ -1103,7 +1104,7 @@ def test_deleting_a_layer_takes_its_objects_and_the_last_one_stays(window):
     assert len(window.document.layers) == 1
 
     window.layers.add_layer()
-    window.layers._list.setCurrentRow(0)
+    window.layers.select_layer(0)
     window.layers.remove_layer(confirm=False)
     assert _layer_names(window) == ["Layer 2"]
     assert not list(window.document.objects())
@@ -1115,6 +1116,98 @@ def test_objects_are_drawn_in_their_layers_colour(window):
     window.layers.pick_colour("#2f9e44")
     path_item = next(i for i in window.canvas.scene().items() if i.data(0) and hasattr(i, "pen"))
     assert path_item.pen().color().name() == "#2f9e44"
+
+
+def _listed(window, row: int = 0) -> list[str]:
+    item = window.layers.tree.topLevelItem(row)
+    return [item.child(i).text(0) for i in range(item.childCount())]
+
+
+def _ids(window, row: int = 0) -> list[str]:
+    return [obj.id for obj in window.document.layers[row].objects]
+
+
+def test_a_layer_opens_to_list_its_objects_and_stays_open(window):
+    path_id, _image_id = _ids(window)
+    assert _listed(window) == ["Path", "Image"]  # bottom of the stack first, as stored
+    window.layers.expand_layer(0)
+    window.apply(SetObjectFields(path_id, {"name": "Plate"}))
+    assert _listed(window) == ["Plate", "Image"]
+    assert window.layers.tree.topLevelItem(0).isExpanded()  # a rebuild keeps it open
+
+
+def test_selecting_in_the_list_selects_on_the_canvas_and_back(window):
+    path_id, image_id = _ids(window)
+    window.layers.tree.topLevelItem(0).child(1).setSelected(True)
+    assert window.canvas.selection == [image_id]
+    window.canvas.set_selection([path_id])
+    assert window.layers.selected_objects() == [path_id]
+    window.canvas.set_selection([])
+    assert window.layers.selected_objects() == []
+
+
+def test_hidden_layers_objects_cannot_be_selected_in_the_list(window):
+    window.layers.tree.topLevelItem(0).setCheckState(0, Qt.CheckState.Unchecked)
+    child = window.layers.tree.topLevelItem(0).child(0)
+    assert not child.flags() & Qt.ItemFlag.ItemIsSelectable
+
+
+def test_selected_objects_move_up_and_down_their_layer(window):
+    path_id, image_id = _ids(window)
+    window.canvas.set_selection([image_id])
+    assert not window.layers.down_button.isEnabled()  # already at the end
+    window.layers.up_button.click()
+    assert _ids(window) == [image_id, path_id]
+    assert window.canvas.selection == [image_id]  # still selected, in the list too
+    assert window.layers.selected_objects() == [image_id]
+    assert len(window.document.layers) == 1  # the layer did not move
+    window.undo()
+    assert _ids(window) == [path_id, image_id]
+
+
+def test_objects_dropped_on_another_layer_move_into_it(window):
+    from PySide6.QtWidgets import QAbstractItemView
+
+    Position = QAbstractItemView.DropIndicatorPosition
+    path_id, image_id = _ids(window)
+    window.layers.add_layer()
+    window.canvas.set_selection([path_id])
+    window.layers.drop(window.layers.tree.topLevelItem(1), Position.OnItem)
+    assert _ids(window, 0) == [image_id] and _ids(window, 1) == [path_id]
+    assert window.canvas.selection == [path_id]
+    assert window.layers.current_index == 1
+
+    # Back, below the image: on top of it in the stack.
+    window.canvas.set_selection([path_id])
+    window.layers.drop(window.layers.tree.topLevelItem(0).child(0), Position.BelowItem)
+    assert _ids(window, 0) == [image_id, path_id] and _ids(window, 1) == []
+    window.undo()
+    window.undo()
+    assert _ids(window, 0) == [path_id, image_id]
+
+
+def test_layers_dropped_above_another_move_before_it(window):
+    from PySide6.QtWidgets import QAbstractItemView
+
+    window.layers.add_layer()
+    window.layers.rename_layer("Second")
+    window.layers.tree.setCurrentItem(window.layers.tree.topLevelItem(1))  # the layer alone selected
+    window.layers.drop(window.layers.tree.topLevelItem(0), QAbstractItemView.DropIndicatorPosition.AboveItem)
+    assert _layer_names(window) == ["Second", "Layer"]
+    assert window.layers.current_index == 0
+    window.undo()
+    assert _layer_names(window) == ["Layer", "Second"]
+
+
+def test_rename_and_delete_work_on_the_selected_objects(window):
+    path_id, image_id = _ids(window)
+    window.canvas.set_selection([path_id])
+    assert window.layers.remove_button.toolTip() == "Delete the selected objects"
+    window.layers.rename_object(path_id, "Plate")
+    assert window.document.object(path_id).name == "Plate"
+    window.layers.remove()
+    assert _ids(window) == [image_id]
+    assert len(window.document.layers) == 1  # the layer stays
 
 
 # ---------------------------------------------------------------------- properties
@@ -1404,13 +1497,13 @@ def test_a_layer_says_how_it_will_burn_and_can_be_forced_to_raster(window):
     window.layers.set_machine(LP5)
     window.layers.add_layer()  # empty: traced
     panel = window.layers
-    assert panel._list.item(1).text().endswith("· vector")
+    assert panel.tree.topLevelItem(1).text(0).endswith("· vector")
     assert panel.mode.text().startswith("Vector")
     assert panel._form.isRowVisible(panel.hatch) and not panel._form.isRowVisible(panel.line_width)
 
     panel.force_raster.setChecked(True)
     assert window.document.layers[1].params.force_raster
-    assert panel._list.item(1).text().endswith("· raster")
+    assert panel.tree.topLevelItem(1).text(0).endswith("· raster")
     assert panel.mode.text() == "Raster: switched on below"
     assert panel._form.isRowVisible(panel.line_width) and not panel._form.isRowVisible(panel.hatch)
     window.undo()
@@ -1587,7 +1680,7 @@ def test_speed_and_depth_tooltips_give_their_ranges(window):
     assert "Range 1–100" in panel.depth.toolTip()
     assert "9950 mm/s at 1 down to 0.46 mm/s at 100" in panel.depth.toolTip()
 
-    panel._list.setCurrentRow(0)  # the fixture's bitmap layer: raster
+    panel.select_layer(0)  # the fixture's bitmap layer: raster
     assert "20 µs to 2 ms" in panel.depth.toolTip()
 
 
