@@ -91,7 +91,7 @@ wheels = [
 
 [[package]]
 name = "ezcad2"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/ezcad2" }
 dependencies = [
     { name = "pyusb" },
@@ -176,7 +176,7 @@ wheels = [
 
 [[package]]
 name = "laserpecker"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/laserpecker" }
 dependencies = [
     { name = "bleak" },
@@ -538,7 +538,7 @@ wheels = [
 
 [[package]]
 name = "pyrograph"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/pyrograph" }
 dependencies = [
     { name = "ezcad2" },

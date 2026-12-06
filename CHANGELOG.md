@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 — unreleased
+## 0.2.0 — 2026-12-06
 
 - Protocol specification reverse engineered from LaserPecker Design Space 2.12.1 (`docs/protocol.md`).
 - Frame encoder/decoder, command builders and reply parsers; frames verified byte-identical to the vendor encoder.
