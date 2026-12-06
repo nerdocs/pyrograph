@@ -746,13 +746,13 @@ def test_connecting_an_lp5_shows_its_bed_and_leaves_the_document_alone(app, wind
     before = [obj.bounds() for obj in window.document.objects()]
     window._machine_opened(LP5)
     assert window.canvas.bed == Rect(0, 0, 160, 160)
-    assert window.canvas._best_area == LP5.best_area
+    assert window.canvas.best_area == LP5.best_area
     assert [obj.bounds() for obj in window.document.objects()] == before, "objects must not move"
     assert window.undo_stack.is_clean
 
     window._machine_opened(LP2)
     assert window.canvas.bed == Rect(0, 0, 100, 100)
-    assert window.canvas._best_area is None
+    assert window.canvas.best_area is None
 
 
 def test_the_last_machines_bed_is_shown_at_the_next_start(app, window):
@@ -762,7 +762,7 @@ def test_the_last_machines_bed_is_shown_at_the_next_start(app, window):
     later = MainWindow()
     try:
         assert later.canvas.bed == Rect(0, 0, 160, 160)
-        assert later.canvas._best_area == LP5.best_area
+        assert later.canvas.best_area == LP5.best_area
     finally:
         later.device.shutdown()
 
@@ -1983,3 +1983,52 @@ def test_quitting_during_a_job_asks_first(window, monkeypatch):
     assert asked and "job is running" in asked[0]
     assert not event.isAccepted(), "said no, but the window closed anyway"
     window.device._busy = False
+
+
+def _grey_png(size=(40, 40)) -> bytes:
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.linear_gradient("L").resize(size).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def test_an_image_on_a_raster_layer_is_drawn_as_the_dots_it_will_burn(window):
+    """The canvas shows the dithered result at the layer's resolution, the same pixels the job sends."""
+    from pyrograph.job import layer_box, render_image
+
+    image = ImageObject(data=_grey_png(), width_mm=10.0, height_mm=10.0, transform=Transform.translate(50, 50))
+    window.document.layers[0].objects = [image]
+    window.canvas.rebuild()
+    item = window.canvas._items[image.id]
+    shown = item.pixmap().toImage().convertToFormat(item.pixmap().toImage().Format.Format_Grayscale8)
+    layer = window.document.layers[0]
+    _x, _y, dots = render_image(image, layer_box(layer), layer.params.dpi)
+    assert (shown.width(), shown.height()) == dots.size
+    values = {shown.pixelColor(x, y).value() for x in range(shown.width()) for y in range(shown.height())}
+    assert values <= {0, 255}, "not dithered"
+    assert item.sceneBoundingRect().width() == pytest.approx(10.0, abs=0.2), "not placed at its real size"
+
+
+def test_an_image_on_a_layer_that_does_not_burn_as_a_raster_is_drawn_as_it_is(window):
+    image = ImageObject(data=_grey_png(), width_mm=10.0, height_mm=10.0)
+    window.document.layers[0].objects = [image]
+    window.canvas.set_raster_rule(lambda layer: False)
+    item = window.canvas._items[image.id]
+    assert (item.pixmap().width(), item.pixmap().height()) == (40, 40), "the original, not a dithered raster"
+
+
+def test_brightness_in_the_properties_panel_is_one_undoable_edit(window):
+    image = ImageObject(data=_grey_png(), width_mm=10.0, height_mm=10.0)
+    window.document.layers[0].objects = [image]
+    window.canvas.rebuild()
+    window.canvas.set_selection([image.id])
+    panel = window.properties
+    assert panel._image_box.isVisibleTo(panel)
+    panel.brightness.setValue(40)
+    panel._apply_settled()
+    assert window.document.object(image.id).brightness == 40
+    window.undo()
+    assert window.document.object(image.id).brightness == 0

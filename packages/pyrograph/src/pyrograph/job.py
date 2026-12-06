@@ -14,9 +14,10 @@ The LP2 still cannot take vectors — its line/fill command (`0x40`) is undecode
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field, replace
 
-from laserpecker.imaging import Raster, dither, pack_bits
+from laserpecker.imaging import Raster, pack_bits
 
 from .document import Document, ImageObject, LaserParams, Point, Rect, Transform
 from .hatch import hatch
@@ -131,6 +132,54 @@ def _stroke(draw, points: list[tuple[float, float]], width_px: int) -> None:
         draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=0)
 
 
+def layer_box(layer) -> Rect | None:
+    """The area a layer's raster covers: its objects' bounds, grown by half of each stroke's width.
+
+    A stroke straddles the path, so the ink reaches half a line width beyond the geometry. Ignoring that
+    clips the outer half of every outline — and gives a dot no area at all. ``None`` for nothing to burn.
+    """
+    box = None
+    for obj in layer.objects:
+        inked = obj.bounds().grown(_stroke_width_mm(obj, layer) / 2)
+        box = inked if box is None else box.union(inked)
+    if box is None or box.width <= 0 or box.height <= 0:
+        return None
+    return box
+
+
+def render_image(obj: ImageObject, box: Rect, dpi: float):
+    """One image as it burns: placed, adjusted and dithered on the pixel grid of a layer covering ``box``.
+
+    Returns ``(x, y, image)``: an ``L`` image of 0 (burn) / 255 (skip) and where its top-left pixel sits in
+    that layer's raster. The job pastes it there, and the canvas draws the very same pixels, so what the
+    canvas shows is what burns. The image is dithered on its own, before anything else in the layer is
+    drawn over it: strokes and fills are black and white already.
+    """
+    from PIL import Image
+
+    from laserpecker.imaging import dither_image
+
+    scale = dpi / MM_PER_INCH
+    bounds = obj.bounds()
+    x0 = max(0, math.floor((bounds.x - box.x) * scale))
+    y0 = max(0, math.floor((bounds.y - box.y) * scale))
+    x1 = max(x0 + 1, math.ceil((bounds.right - box.x) * scale))
+    y1 = max(y0 + 1, math.ceil((bounds.bottom - box.y) * scale))
+    source = obj.grey_image()
+    pixels_to_mm = Transform.scale(obj.width_mm / source.width, obj.height_mm / source.height)
+    # Source pixels → document millimetres → this region's pixels; Pillow wants the way back.
+    to_region = Transform.translate(-box.x, -box.y).then(Transform.scale(scale)).then(Transform.translate(-x0, -y0))
+    back = pixels_to_mm.then(obj.transform).then(to_region).inverse()
+    placed = source.transform(
+        (x1 - x0, y1 - y0),
+        Image.AFFINE,
+        (back.a, back.c, back.e, back.b, back.d, back.f),
+        resample=Image.Resampling.BICUBIC,
+        fillcolor=255,
+    )
+    return x0, y0, dither_image(placed)
+
+
 def build_raster_job(
     document: Document,
     layer_index: int,
@@ -139,19 +188,14 @@ def build_raster_job(
 ) -> RasterJob | None:
     """Rasterise one layer at its own DPI. Returns ``None`` if the layer holds nothing to burn.
 
-    Paths are stroked at their own ``stroke_width_mm``, or at the layer's ``line_width_mm`` where they
-    carry none. Filling them is not implemented, because a laser follows outlines.
+    Images are dithered one by one (:func:`render_image`); paths are stroked at their own
+    ``stroke_width_mm``, or at the layer's ``line_width_mm`` where they carry none, and filled where asked.
     """
-    from PIL import Image, ImageChops, ImageDraw
+    from PIL import Image, ImageChops, ImageDraw, ImageOps
 
     layer = document.layers[layer_index]
-    box = None
-    for obj in layer.objects:
-        # A stroke straddles the path, so the ink reaches half a line width beyond the geometry.
-        # Ignoring that clips the outer half of every outline — and gives a dot no area at all.
-        inked = obj.bounds().grown(_stroke_width_mm(obj, layer) / 2)
-        box = inked if box is None else box.union(inked)
-    if box is None or box.width <= 0 or box.height <= 0:
+    box = layer_box(layer)
+    if box is None:
         return None
 
     scale = layer.params.dpi / MM_PER_INCH
@@ -161,34 +205,31 @@ def build_raster_job(
     to_canvas = Transform.translate(-box.x, -box.y).then(Transform.scale(scale))
 
     canvas = Image.new("L", (width_px, height_px), 255)  # 255 = untouched
+    for obj in layer.objects:
+        if isinstance(obj, ImageObject):
+            x0, y0, dots = render_image(obj, box, layer.params.dpi)
+            patch = Image.new("L", canvas.size, 255)
+            patch.paste(dots, (x0, y0))
+            canvas = ImageChops.darker(canvas, patch)
     draw = ImageDraw.Draw(canvas)
     for obj in layer.objects:
-        placement = obj.transform.then(to_canvas)
         if isinstance(obj, ImageObject):
-            source = obj.pil_image().convert("L")
-            pixels_to_mm = Transform.scale(obj.width_mm / source.width, obj.height_mm / source.height)
-            full = pixels_to_mm.then(placement).inverse()
-            placed = source.transform(
-                (width_px, height_px),
-                Image.AFFINE,
-                (full.a, full.c, full.e, full.b, full.d, full.f),
-                resample=Image.Resampling.BICUBIC,
-                fillcolor=255,
-            )
-            canvas = ImageChops.darker(canvas, placed)
-            draw = ImageDraw.Draw(canvas)
-        else:
-            lines = obj.local_path().transformed(placement).polylines()
-            if obj.fill:
-                canvas.paste(0, None, _fill_mask(canvas.size, lines))
-            width_mm = _stroke_width_mm(obj, layer)
-            if width_mm > 0:
-                stroke_px = max(1, round(width_mm * scale))
-                for line in lines:
-                    _stroke(draw, [(p.x, p.y) for p in line], stroke_px)
+            continue
+        placement = obj.transform.then(to_canvas)
+        lines = obj.local_path().transformed(placement).polylines()
+        if obj.fill:
+            canvas.paste(0, None, _fill_mask(canvas.size, lines))
+        width_mm = _stroke_width_mm(obj, layer)
+        if width_mm > 0:
+            stroke_px = max(1, round(width_mm * scale))
+            for line in lines:
+                _stroke(draw, [(p.x, p.y) for p in line], stroke_px)
 
-    mono = dither(list(canvas.tobytes()), width_px, height_px, inverse)
-    payload = pack_bits(mono, width_px, height_px) if packed else bytes(mono)
+    mono = canvas.point(lambda value: 0 if value < 128 else 255)
+    if inverse:
+        mono = ImageOps.invert(mono)
+    pixels = list(mono.tobytes())
+    payload = pack_bits(pixels, width_px, height_px) if packed else bytes(pixels)
     return RasterJob(
         raster=Raster(width=width_px, height=height_px, payload=payload, packed=packed),
         x_mm=box.x,

@@ -5,7 +5,7 @@ A ``.pyg`` file is a ZIP container::
     project.pyg
     ├── document.svg     geometry — standard SVG, opens in Inkscape
     ├── project.json     layers, laser parameters, object metadata
-    └── images/*.png     the original bitmaps, byte for byte
+    └── images/*         the original bitmaps (PNG, JPEG, …), byte for byte
 
 The rule that keeps this useful: **``document.svg`` stays valid SVG on its own.** Nothing laser-specific
 goes into it — no custom namespace, no foreign attributes. Everything of ours lives in ``project.json`` and
@@ -76,7 +76,7 @@ def _svg_element(obj: DocumentObject, line_width_mm: float) -> ET.Element:
                 "y": "0",
                 "width": repr(obj.width_mm),
                 "height": repr(obj.height_mm),
-                f"{{{XLINK_NS}}}href": f"images/{obj.id}.png",
+                f"{{{XLINK_NS}}}href": f"images/{obj.id}.{obj.file_extension()}",
             },
         )
     else:
@@ -121,6 +121,10 @@ def _object_json(obj: DocumentObject) -> dict:
         entry["stroke_width_mm"] = obj.stroke_width_mm
     if isinstance(obj, ImageObject):
         entry["type"] = "image"
+        if obj.brightness:
+            entry["brightness"] = obj.brightness
+        if obj.contrast:
+            entry["contrast"] = obj.contrast
     elif isinstance(obj, TextObject):
         entry.update(type="text", text=obj.text, font=obj.font_path, size_mm=obj.size_mm)
         if obj.letter_spacing_mm:
@@ -161,7 +165,7 @@ def save_pyg(document: Document, path: str | os.PathLike) -> None:
         archive.writestr("project.json", _build_json(document))
         for obj in document.objects():
             if isinstance(obj, ImageObject):
-                archive.writestr(f"images/{obj.id}.png", obj.data)
+                archive.writestr(f"images/{obj.id}.{obj.file_extension()}", obj.data)
 
 
 def _read_object(entry: dict, element: ET.Element, archive: zipfile.ZipFile) -> DocumentObject:
@@ -176,11 +180,15 @@ def _read_object(entry: dict, element: ET.Element, archive: zipfile.ZipFile) -> 
     }
     kind = entry["type"]
     if kind == "image":
+        # Older files always used .png; newer ones keep the image's own format and say so in the SVG.
+        href = element.get(f"{{{XLINK_NS}}}href") or f"images/{entry['id']}.png"
         return ImageObject(
             **common,
-            data=archive.read(f"images/{entry['id']}.png"),
+            data=archive.read(href),
             width_mm=float(element.get("width", "0")),
             height_mm=float(element.get("height", "0")),
+            brightness=entry.get("brightness", 0.0),
+            contrast=entry.get("contrast", 0.0),
         )
     if kind == "text":
         # The SVG holds the outline for other tools; the editable source comes from the JSON.

@@ -66,28 +66,30 @@ def adjust_levels(pixels: list[int], brightness: float = 0.0, contrast: float = 
     return [min(255, max(0, round(factor * (p - 128) + 128 + offset))) for p in pixels]
 
 
+def dither_image(grey, inverse: bool = False):
+    """Floyd-Steinberg dither a Pillow greyscale image to an ``L`` image of 0 (burn) / 255 (skip).
+
+    Pillow's own dither, in C: fast enough to redraw on every slider move, and the one place every raster
+    is dithered, so what the canvas shows is what burns. LDS' WASM dither differs from a textbook one too
+    (``docs/protocol.md`` §5.3); the device only sees a black-and-white image either way.
+    """
+    from PIL import Image, ImageOps
+
+    mono = grey.convert("L").convert("1", dither=Image.Dither.FLOYDSTEINBERG).convert("L")
+    return ImageOps.invert(mono) if inverse else mono
+
+
 def dither(pixels: list[int], width: int, height: int, inverse: bool = False) -> list[int]:
-    """Floyd-Steinberg dither a grayscale buffer to 0 (burn) / 255 (skip)."""
-    buf = [float(p) for p in pixels]
-    for y in range(height):
-        for x in range(width):
-            i = y * width + x
-            old = buf[i]
-            new = 255.0 if old >= 128 else 0.0
-            buf[i] = new
-            err = old - new
-            if x + 1 < width:
-                buf[i + 1] += err * 7 / 16
-            if y + 1 < height:
-                if x > 0:
-                    buf[i + width - 1] += err * 3 / 16
-                buf[i + width] += err * 5 / 16
-                if x + 1 < width:
-                    buf[i + width + 1] += err * 1 / 16
-    out = [0 if v < 128 else 255 for v in buf]
-    if inverse:
-        out = [255 - v for v in out]
-    return out
+    """Floyd-Steinberg dither a grayscale buffer to 0 (burn) / 255 (skip). See :func:`dither_image`."""
+    from PIL import Image
+
+    grey = Image.frombytes("L", (width, height), bytes(pixels))
+    return list(dither_image(grey, inverse).tobytes())
+
+
+def levels_table(brightness: float = 0.0, contrast: float = 0.0) -> list[int]:
+    """:func:`adjust_levels` as a 256-entry lookup table, for Pillow's ``Image.point``."""
+    return adjust_levels(list(range(256)), brightness, contrast)
 
 
 def pack_bits(mono: list[int], width: int, height: int) -> bytes:
@@ -122,10 +124,9 @@ def image_to_raster(
     target_w = max(1, round(width_mm * scale))
     target_h = max(1, round(target_w * image.height / image.width))
     grey = image.convert("L").resize((target_w, target_h), Image.LANCZOS)
-    pixels = list(grey.tobytes())
     if brightness or contrast:
-        pixels = adjust_levels(pixels, brightness, contrast)
-    mono = dither(pixels, target_w, target_h, inverse)
+        grey = grey.point(levels_table(brightness, contrast))
+    mono = list(dither_image(grey, inverse).tobytes())
 
     if packed:
         payload = pack_bits(mono, target_w, target_h)

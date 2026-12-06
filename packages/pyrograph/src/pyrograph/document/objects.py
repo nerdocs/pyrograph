@@ -78,8 +78,9 @@ class PathObject(DocumentObject):
 class ImageObject(DocumentObject):
     """A bitmap placed on a rectangle of ``width_mm`` × ``height_mm``.
 
-    ``data`` holds the *original* encoded image (PNG), byte for byte as it entered the document, so a
-    round trip through the file format is lossless.
+    ``data`` holds the *original* encoded image (PNG, JPEG, …), byte for byte as it entered the document, so
+    a round trip through the file format is lossless. Nothing processed is ever stored: what burns is derived
+    from this, the size and ``brightness``/``contrast``, at the layer's resolution, whenever it is needed.
 
     The two sizes are the rectangle *before* ``transform``, like every other object's local geometry. With
     the usual identity transform they are the size on the workpiece; an import that carries a scale in the
@@ -89,6 +90,11 @@ class ImageObject(DocumentObject):
     data: bytes = b""
     width_mm: float = 0.0
     height_mm: float = 0.0
+    brightness: float = 0.0
+    """Shifts the image lighter (+) or darker (−) before it is dithered, −100…100."""
+
+    contrast: float = 0.0
+    """Stretches (+) or flattens (−) the image's tones around mid grey before it is dithered, −100…100."""
 
     def local_path(self) -> Path:
         return Path.rect(0.0, 0.0, self.width_mm, self.height_mm)
@@ -100,6 +106,43 @@ class ImageObject(DocumentObject):
         from PIL import Image
 
         return Image.open(io.BytesIO(self.data))
+
+    def grey_image(self):
+        """The image as it should be read for burning: turned as its EXIF data says, transparency on white,
+        greyscale, brightness and contrast applied."""
+        from laserpecker.imaging import levels_table
+        from PIL import Image, ImageOps
+
+        image = ImageOps.exif_transpose(self.pil_image())
+        if image.mode in ("RGBA", "LA", "PA") or (image.mode == "P" and "transparency" in image.info):
+            # Transparent means "not there", which for a laser is white, not the black under the alpha.
+            image = image.convert("RGBA")
+            white = Image.new("RGBA", image.size, (255, 255, 255, 255))
+            image = Image.alpha_composite(white, image)
+        grey = image.convert("L")
+        if self.brightness or self.contrast:
+            grey = grey.point(levels_table(self.brightness, self.contrast))
+        return grey
+
+    def file_extension(self) -> str:
+        """The extension that matches ``data``'s own format, for the file it is stored in."""
+        return image_extension(self.data)
+
+
+_EXTENSIONS = {"PNG": "png", "JPEG": "jpg", "BMP": "bmp", "WEBP": "webp", "GIF": "gif", "TIFF": "tif"}
+
+
+def image_extension(data: bytes) -> str:
+    """The usual extension for encoded image ``data``; ``png`` for anything not recognised."""
+    import io
+
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            return _EXTENSIONS.get(image.format or "", "png")
+    except Exception:
+        return "png"
 
 
 SYNTHETIC_EM_PER_WEIGHT = 0.055 / 300

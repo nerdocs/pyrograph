@@ -20,6 +20,7 @@ from .commands import (
     TransformObject,
     UndoStack,
 )
+from .bitmap import IMAGE_FILES, BitmapImportError, add_image, image_object
 from .document import Document
 from .geometry import Close, CubicTo, LineTo, MoveTo, Path, Point, Rect, Transform
 from .layer import LAYER_COLOURS, LaserParams, Layer
@@ -28,7 +29,11 @@ from .serialize import PygLoad, load_pyg, save_pyg
 from .svg import SvgImport, SvgImportError, import_svg
 
 __all__ = [
+    "IMAGE_FILES",
     "LAYER_COLOURS",
+    "BitmapImportError",
+    "add_image",
+    "image_object",
     "AddLayer",
     "AddObject",
     "Close",

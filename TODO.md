@@ -17,11 +17,10 @@
 
 ## Driver
 
-- Dithering runs in pure Python; large images need a vectorised (numpy) path.
 - `adjust_levels` uses the conventional brightness/contrast formula; the vendor's arithmetic sits in WASM
   and could not be read, so the two will not match pixel for pixel.
-- The dither result differs from the vendor WASM on roughly 30 % of pixels on a grey ramp (same packing,
-  different threshold decision). Cosmetic, documented.
+- Dithering is Pillow's Floyd–Steinberg, which differs from the vendor WASM's pixel by pixel (same
+  packing, different threshold decisions). Cosmetic: the device only sees black and white either way.
 - **Unverified on hardware:** the content-derived upload file ID (`file_id_for_raster`). It explains the
   observed failure — the device re-engraved the previous motif because the ID came from the job name and
   the device keeps the file it already has — but the fix itself has only been reasoned about, not run

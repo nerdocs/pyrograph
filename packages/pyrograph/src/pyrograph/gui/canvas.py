@@ -45,7 +45,11 @@ from ..document import (
     TransformObject,
 )
 from ..document import Transform as DocTransform
+from ..job import MM_PER_INCH, layer_box, render_image
 from .tools import SelectTool, Tool, handle_points
+
+DITHER_CACHE = 32
+"""How many dithered images the canvas keeps before it starts over."""
 
 HANDLE_PX = 8
 """Edge length of a scale handle, in screen pixels — it must not grow when the view zooms in."""
@@ -139,8 +143,15 @@ class CanvasView(QGraphicsView):
         self._preview_bounds: Rect | None = None
         self.bed = Rect(0.0, 0.0, 100.0, 100.0)
         """The machine's whole coordinate space. Set with :meth:`set_bed`."""
-        self._best_area: Rect | None = None
+        self.best_area: Rect | None = None
+        """Where the machine does its best work, if it says. Set with :meth:`set_bed`."""
         self._safe_zone: tuple = ()
+        self._runs_raster = lambda layer: True
+        """Whether the connected machine burns a layer as a raster — then its images are drawn dithered.
+        Without a machine, as a LaserPecker would: every image is a raster."""
+        self._dithered: dict = {}
+        """Dithered images already drawn, by everything that decides their pixels, so a rebuild for an
+        unrelated edit does not dither them again."""
 
         self._pan_from = None
         """Where a middle-button pan last was, in view pixels, while one is under way."""
@@ -172,10 +183,15 @@ class CanvasView(QGraphicsView):
         instead of the plain rectangle, as LDS does: its corners are where the beam can't reach the bed.
         A property of the machine, not of the document, so it is not saved and not undone.
         """
-        self.bed, self._best_area = bed, best_area
+        self.bed, self.best_area = bed, best_area
         self._safe_zone = tuple(safe_zone)
         self.rebuild()
         self.fit()
+
+    def set_raster_rule(self, runs_raster) -> None:
+        """Tell the canvas which layers the machine burns as rasters (``DeviceProfile.runs_raster``)."""
+        self._runs_raster = runs_raster
+        self.rebuild()
 
     def rebuild(self) -> None:
         """Redraw everything from the document. Call after any change to it."""
@@ -190,8 +206,12 @@ class CanvasView(QGraphicsView):
         for layer in self._document.layers:
             if not layer.visible:
                 continue
+            raster = self._runs_raster(layer)
+            box = layer_box(layer) if raster else None
             for obj in layer.objects:
                 live.add(obj.id)
+                if raster and box is not None and isinstance(obj, ImageObject) and self._draw_dithered(obj, box, layer.params.dpi):
+                    continue
                 self._draw_object(obj, layer.params.line_width_mm, QColor(layer.colour))
                 self._mark_off_bed(obj.bounds())
         self.selection = [object_id for object_id in self.selection if object_id in live]
@@ -233,12 +253,12 @@ class CanvasView(QGraphicsView):
         pen = QPen(_GRID)
         pen.setCosmetic(True)
         scene.addPath(grid, pen)
-        self._draw_best_area()
+        self._drawbest_area()
 
-    def _draw_best_area(self) -> None:
-        if self._best_area is None:
+    def _drawbest_area(self) -> None:
+        if self.best_area is None:
             return
-        area = self._best_area
+        area = self.best_area
         pen = QPen(_BEST_AREA)
         pen.setCosmetic(True)
         pen.setWidth(2)
@@ -305,6 +325,37 @@ class CanvasView(QGraphicsView):
         self._bounds[obj.id] = obj.bounds()
         if obj.locked:
             self._locked.add(obj.id)
+
+    def _draw_dithered(self, obj: ImageObject, box: Rect, dpi: float) -> bool:
+        """Draw an image as the dots it will burn — :func:`~pyrograph.job.render_image`, the job's own
+        pixels, at the layer's resolution. False if the image can't be decoded; the caller then draws it
+        the plain way, which marks it as broken."""
+        key = (obj.id, hash(obj.data), obj.transform, obj.width_mm, obj.height_mm, obj.brightness, obj.contrast,
+               box.x, box.y, dpi)
+        cached = self._dithered.get(key)
+        if cached is None:
+            try:
+                x0, y0, dots = render_image(obj, box, dpi)
+            except Exception:
+                return False
+            image = QImage(dots.tobytes(), dots.width, dots.height, dots.width, QImage.Format.Format_Grayscale8).copy()
+            scale = dpi / MM_PER_INCH
+            placement = DocTransform.scale(1 / scale).then(DocTransform.translate(box.x + x0 / scale, box.y + y0 / scale))
+            cached = (QPixmap.fromImage(image), placement)
+            if len(self._dithered) > DITHER_CACHE:
+                self._dithered.clear()
+            self._dithered[key] = cached
+        pixmap, placement = cached
+        item = self.scene().addPixmap(pixmap)
+        # Smooth: zoomed out, neighbouring dots blend into the tone they will make; zoomed in, each dot shows.
+        item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+        item.setTransform(_qt_transform(placement))
+        item.setData(0, obj.id)
+        self._items[obj.id] = item
+        self._bounds[obj.id] = obj.bounds()
+        if obj.locked:
+            self._locked.add(obj.id)
+        return True
 
     def _draw_broken(self, obj: ImageObject):
         """The outline an undecodable image would have occupied, so it can still be found and removed."""

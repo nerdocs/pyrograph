@@ -75,6 +75,14 @@
   reached the worker (it was passed as `clicked=`, which PySide calls).
 - Quitting during a job asks, then stops the job before closing. A watchdog process stops the engraver if
   PyroGraph crashes or is killed while connected over USB.
+- Import Image: PNG, JPEG, BMP, WebP, GIF and TIFF, kept byte for byte in the `.pyg` in their own format.
+  Sized from the file's DPI where that fits, otherwise 50 mm; centred in the best area; on a layer of its
+  own unless the current one holds only images. EXIF rotation and transparency (as white) are respected.
+- Brightness and contrast per image, in the properties panel, saved with the document and undoable.
+- On a raster layer the canvas draws images as the dots they will burn, at the layer's resolution, using
+  the job's own rendering: what the canvas shows is what is sent.
+- Dithering is Pillow's Floyd–Steinberg everywhere (C instead of pure Python): fast enough to redraw live.
+  Each image is dithered on its own before the layer's paths are drawn over it.
 
 ## 0.2.0 — 2026-12-06
 

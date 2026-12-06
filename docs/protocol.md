@@ -412,7 +412,8 @@ with the byte is unknown.
 The exact dither *kernel* inside the WASM is not bit-identical to a textbook Floyd-Steinberg: on a horizontal
 grey ramp roughly 30 % of the pixels differ, the WASM output being shifted by about one pixel. Only the
 threshold decision differs, not the packing — the device sees a valid image either way. Reproducing it
-bit-for-bit would require disassembling the Rust routine and has no practical benefit.
+bit-for-bit would require disassembling the Rust routine and has no practical benefit. The driver uses
+Pillow's Floyd-Steinberg (C, fast enough to redraw the canvas live).
 
 ---
 

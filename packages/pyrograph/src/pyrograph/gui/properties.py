@@ -176,6 +176,20 @@ class PropertiesPanel(QWidget):
         self._text_box = QGroupBox("Text")
         self._text_box.setLayout(text_form)
 
+        # Brightness and contrast: applied before dithering, so on a raster layer the canvas redraws the dots
+        # as they change. A slider for feel and a number for exactness, as for the text weight.
+        self.brightness, brightness_row = self._level_control(
+            "Lighter (+) or darker (−) before dithering: more or fewer dots burn"
+        )
+        self.contrast, contrast_row = self._level_control(
+            "Spread (+) or flatten (−) the tones around mid grey before dithering"
+        )
+        image_form = QFormLayout()
+        image_form.addRow("Brightness", brightness_row)
+        image_form.addRow("Contrast", contrast_row)
+        self._image_box = QGroupBox("Image")
+        self._image_box.setLayout(image_form)
+
         self._appliers = {
             self.x: self._apply_position,
             self.y: self._apply_position,
@@ -186,6 +200,8 @@ class PropertiesPanel(QWidget):
             self.spacing: lambda: self._apply_text_field(self.spacing, "letter_spacing_mm"),
             self.weight: lambda: self._apply_text_field(self.weight, "weight"),
             self.slant: lambda: self._apply_text_field(self.slant, "slant_deg"),
+            self.brightness: lambda: self._apply_image_field(self.brightness, "brightness"),
+            self.contrast: lambda: self._apply_image_field(self.contrast, "contrast"),
         }
         for box, apply in self._appliers.items():
             box.valueChanged.connect(lambda _value, b=box: self._touch(b))
@@ -195,6 +211,7 @@ class PropertiesPanel(QWidget):
         layout.addWidget(self.summary)
         layout.addWidget(self._geometry)
         layout.addWidget(self._text_box)
+        layout.addWidget(self._image_box)
         layout.addStretch()
         self.show_selection([])
 
@@ -212,6 +229,36 @@ class PropertiesPanel(QWidget):
         for obj in self._objects():
             box = obj.bounds() if box is None else box.union(obj.bounds())
         return box
+
+    def _level_control(self, tip: str):
+        """A −100…100 number with a slider beside it, kept in step, and the row that holds both."""
+        box = _spin(-100.0, 100.0, suffix="", decimals=0, step=5.0)
+        slider = QSlider(Qt.Orientation.Horizontal, minimum=-100, maximum=100, singleStep=5, pageStep=20)
+        for widget in (box, slider):
+            widget.setToolTip(tip)
+
+        def from_slider(value: int) -> None:
+            box.setValue(value)
+
+        def from_box(value: float) -> None:
+            slider.blockSignals(True)
+            slider.setValue(round(value))
+            slider.blockSignals(False)
+
+        slider.valueChanged.connect(from_slider)
+        box.valueChanged.connect(from_box)
+        # Released means done: apply at once rather than waiting for the field to settle.
+        slider.sliderReleased.connect(lambda: self._appliers[box]())
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(slider, 1)
+        row.addWidget(box)
+        holder = QWidget()
+        holder.setLayout(row)
+        return box, holder
+
+    def _images(self) -> list:
+        return [obj for obj in self._objects() if isinstance(obj, ImageObject)]
 
     def _single_text(self) -> TextObject | None:
         objects = self._objects()
@@ -232,6 +279,7 @@ class PropertiesPanel(QWidget):
         objects = self._objects()
         self._geometry.setVisible(bool(objects))
         self._text_box.setVisible(self._single_text() is not None)
+        self._image_box.setVisible(bool(self._images()))
         if not objects:
             self.summary.setText("Nothing selected")
             return
@@ -266,6 +314,11 @@ class PropertiesPanel(QWidget):
             text = self._single_text()
             if text is not None:
                 self._show_text(text)
+            images = self._images()
+            if images:
+                # Several images with different settings show the first one's; only a change is applied.
+                self._put(self.brightness, images[0].brightness)
+                self._put(self.contrast, images[0].contrast)
         finally:
             self._loading = False
 
@@ -441,6 +494,12 @@ class PropertiesPanel(QWidget):
             return
         if box.value() != getattr(text, name):
             self._emit([SetObjectFields(text.id, {name: box.value()})])
+
+    def _apply_image_field(self, box: QDoubleSpinBox, name: str) -> None:
+        if not self._take(box):
+            return
+        value = box.value()
+        self._emit([SetObjectFields(obj.id, {name: value}) for obj in self._images() if getattr(obj, name) != value])
 
     def _apply_font(self) -> None:
         """Switch to the file for the chosen family and style, falling back to the nearest cut it has."""

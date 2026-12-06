@@ -138,6 +138,24 @@ so knockout text is a filled plate with the text placed on top, both selected, S
 bottom shape's place, layer, fill and outline, and the whole change is one undo step. Text becomes outlines
 (it asks first); bitmaps and open lines have no area and are refused with a message.
 
+## Images
+
+*File → Import Image…* takes a PNG, JPEG, BMP, WebP, GIF or TIFF and keeps the file's bytes as they are. It
+comes in at the size its file states, if it states one and that fits; otherwise 50 mm along its longer side
+(72 dpi is usually a default, not a size). It is centred in the machine's best area, or on the bed. An image
+makes its layer burn as a raster, so it goes on the current layer only if that holds nothing or only
+images; otherwise it gets a new layer after it, with the current layer's settings and the file's name.
+
+On a layer the machine burns as a raster, the canvas draws an image as the dots it will burn: placed,
+brightness and contrast applied, dithered at the layer's resolution (`job.render_image`, the same function
+the job uses). Changing the resolution, the size or a slider redraws it. A dithered image is cached by
+everything that decides its pixels, so other edits don't dither it again; a 50 mm image at 8K takes about a
+tenth of a second. Where the layer is traced instead (a galvo), the image is drawn as it is.
+
+The properties panel's *Image* box has brightness and contrast, −100…100, as a slider and a number. Like
+the other fields, a change applies once it has settled, or when the slider is let go, so a drag is one undo
+step.
+
 ## The layer list
 
 Each layer opens to list its objects, in the document's order: the first is the bottom of the stack, the
