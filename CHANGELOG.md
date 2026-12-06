@@ -72,6 +72,8 @@
   anything past 1600 (error 6), not for an unknown reason.
 - Abort works: the button raised "native Qt signal instance 'abort_requested' is not callable" and never
   reached the worker (it was passed as `clicked=`, which PySide calls).
+- Quitting during a job asks, then stops the job before closing. A watchdog process stops the engraver if
+  PyroGraph crashes or is killed while connected over USB.
 
 ## 0.2.0 — 2026-12-06
 

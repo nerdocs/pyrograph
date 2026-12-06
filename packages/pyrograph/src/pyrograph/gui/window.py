@@ -553,6 +553,17 @@ class MainWindow(QMainWindow):
         return False
 
     def closeEvent(self, event) -> None:
+        if self.device.busy:
+            answer = QMessageBox.question(
+                self,
+                "Quit",
+                "A job is running on the engraver. Stop it and quit?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
         if not self._confirm_discard():
             event.ignore()
             return

@@ -151,6 +151,8 @@ class DeviceWorker(QObject):
         self._busy = False
         self._stop = False
         self._framing = False
+        self._watchdog = None
+        """Stops the engraver if this program dies while connected over USB (:mod:`laserpecker.watchdog`)."""
         self._traced = False
         """Whether the device has reported itself running since framing started — see :meth:`_poll`."""
         self.laser_offsets: dict[int, tuple[float, float]] = {}
@@ -171,6 +173,7 @@ class DeviceWorker(QObject):
         except Exception as error:  # a driver mishap must not take the window down with it
             self.failed.emit(str(error))
             return
+        self._arm_watchdog(self.device)
         self._warn_if_guessed(self.device)
         self.opened.emit(self.device.profile)
         self.identified.emit(getattr(self.device, "identity", "") or self.device.profile.name)
@@ -272,19 +275,47 @@ class DeviceWorker(QObject):
     def close_device(self) -> None:
         if self._timer is not None:
             self._timer.stop()
+        stopped = True
         if self.device is not None:
             try:
-                # Closing the port does not stop the machine: it would keep tracing the outline with
-                # nobody left to tell it otherwise.
+                # Closing the port does not stop the machine: it would keep burning a job, or tracing the
+                # outline, with nobody left to tell it otherwise. Reached mid-job only when the program
+                # is closing (the panel keeps Disconnect off while a job runs).
+                if self._busy:
+                    self._stop = True
+                    self.device.abort()
                 self.device.stop_frame()
                 self.device.close()
             except Exception:
                 # A link that has already gone cannot be closed cleanly, and saying so twice — once for
                 # what broke it, once for the tidying up — tells the user nothing new.
-                pass
+                stopped = False
             self.device = None
+        if stopped:
+            self._disarm_watchdog()
+        # Otherwise the watchdog stays armed: if the stop didn't get through, it sends one as the program
+        # exits.
         self._set_framing(False)
         self.closed.emit()
+
+    def _arm_watchdog(self, device) -> None:
+        """Start a watchdog for a USB connection, so a crash or a kill still stops the engraver."""
+        from laserpecker.transport import SerialTransport
+        from laserpecker.watchdog import Watchdog
+
+        self._disarm_watchdog()
+        transport = getattr(getattr(device, "driver", None), "transport", None)
+        if not isinstance(transport, SerialTransport):
+            return  # Bluetooth can't be reopened by another process; the demo device needs nothing
+        try:
+            self._watchdog = Watchdog(transport.port)
+        except OSError as error:
+            self.warned.emit(f"Could not start the watchdog that stops the engraver if PyroGraph crashes: {error}")
+
+    def _disarm_watchdog(self) -> None:
+        if self._watchdog is not None:
+            self._watchdog.disarm()
+            self._watchdog = None
 
     @Slot(object, int)
     def frame(self, bounds, power: int) -> None:
@@ -627,8 +658,13 @@ class DevicePanel(QWidget):
     def set_document(self, document: Document) -> None:
         self._document = document
 
+    @property
+    def busy(self) -> bool:
+        """A job is being sent or burnt."""
+        return self._busy
+
     def shutdown(self) -> None:
-        """Stop the worker thread. The window calls this before it closes."""
+        """Stop the worker thread. The window calls this before it closes; a running job is stopped first."""
         self.watcher.stop()
         if self._connected:
             self.close_requested.emit()

@@ -197,6 +197,15 @@ idle for a moment, so the wait loop waits for the first *running* before an idle
 uploads its second layer on top of one that is still burning. A pause does not end the wait either: a
 paused machine has not finished, it is waiting. A device that never starts at all is given five seconds.
 
+**Nothing keeps burning after PyroGraph has gone.** A job runs on the engraver by itself once started, so
+quitting must stop it. Quitting during a job asks first ("stop it and quit?"), and closing the device sends
+the stop before the port is let go. A crash, a `kill -9` or a closed terminal runs none of that, so a USB
+connection also gets a watchdog (`laserpecker.watchdog`): a small process of its own session, holding a
+pipe to PyroGraph. A clean close tells it "bye"; if the pipe closes without that, PyroGraph died, and the
+watchdog opens the port and sends stop (harmless if nothing was running). If the stop on closing fails, the
+watchdog is left armed and sends one as PyroGraph exits. Bluetooth gets no watchdog: another process can't
+take over the link.
+
 **The pause button follows the machine.** A job can be paused without anyone pressing Pause here: an LP5
 holds a job it refuses to start (guard open, fan out) and never resumes it by itself. While a job runs, the
 toggle is set from the machine's state, as LDS does, so Resume is one press away and Stop clears it.

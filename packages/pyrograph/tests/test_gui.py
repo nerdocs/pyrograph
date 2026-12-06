@@ -1889,3 +1889,44 @@ def test_the_abort_button_reaches_the_worker(app):
     assert heard == [True]
     panel.shutdown()
 
+def test_closing_the_device_mid_job_stops_the_engraver(app):
+    """The program is closing while a job burns: the job must not carry on with nobody to stop it."""
+    from laserpecker.protocol import Func
+
+    from pyrograph.devices import LaserPeckerDevice
+    from pyrograph.gui.device import DeviceWorker
+
+    worker = DeviceWorker()
+    worker.device = LaserPeckerDevice.mock(sw_version=800)
+    transport = worker.device.driver.transport
+    worker._busy = True
+    worker.close_device()
+    assert Func.STOP in [frame[3] for frame in transport.commands]
+    assert worker._stop, "the wait loop must end too"
+
+
+def test_only_a_usb_connection_gets_a_watchdog(app):
+    from pyrograph.devices import LaserPeckerDevice
+    from pyrograph.gui.device import DeviceWorker
+
+    worker = DeviceWorker()
+    worker._arm_watchdog(LaserPeckerDevice.mock(sw_version=800))
+    assert worker._watchdog is None, "the demo device has no port to reopen"
+
+
+def test_quitting_during_a_job_asks_first(window, monkeypatch):
+    asked: list[str] = []
+
+    def answer(_parent, _title, text, *rest):
+        asked.append(text)
+        return QMessageBox.StandardButton.No
+
+    monkeypatch.setattr(QMessageBox, "question", answer)
+    window.device._busy = True
+    from PySide6.QtGui import QCloseEvent
+
+    event = QCloseEvent()
+    window.closeEvent(event)
+    assert asked and "job is running" in asked[0]
+    assert not event.isAccepted(), "said no, but the window closed anyway"
+    window.device._busy = False
