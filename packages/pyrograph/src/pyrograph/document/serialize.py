@@ -18,6 +18,7 @@ the JSON wins for text objects and the outline is regenerated.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import zipfile
@@ -36,6 +37,17 @@ VERSION = 1
 
 _STROKE = {"fill": "none", "stroke": "#000000"}
 
+
+
+def _laser_params(data: dict) -> LaserParams:
+    """Laser parameters from a file, ignoring fields this version does not know.
+
+    A file saved by a newer PyroGraph may carry parameters added since; dropping them lets the document
+    open — burning with what this version understands — instead of failing on the whole file. Fields the
+    file lacks take their defaults, which is how older files open in newer versions.
+    """
+    known = {f.name for f in dataclasses.fields(LaserParams)}
+    return LaserParams(**{key: value for key, value in data.items() if key in known})
 
 def _svg_element(obj: DocumentObject, line_width_mm: float) -> ET.Element:
     """Render one object as the SVG element that represents its geometry.
@@ -178,7 +190,7 @@ def load_pyg(path: str | os.PathLike) -> Document:
             Layer(
                 name=layer["name"],
                 visible=layer["visible"],
-                params=LaserParams(**layer["params"]),
+                params=_laser_params(layer["params"]),
                 objects=[_read_object(entry, elements[entry["id"]], archive) for entry in layer["objects"]],
             )
             for layer in data["layers"]

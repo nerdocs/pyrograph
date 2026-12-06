@@ -29,6 +29,7 @@ from ..document import (
     CommandGroup,
     Document,
     RemoveObject,
+    SetWorkArea,
     SvgImportError,
     Transform,
     UndoStack,
@@ -36,6 +37,7 @@ from ..document import (
     load_pyg,
     save_pyg,
 )
+from ..devices import DeviceProfile
 from . import arrange, dialogs, icons
 from .canvas import CanvasView
 from .device import DevicePanel
@@ -62,6 +64,8 @@ class MainWindow(QMainWindow):
         self._dock("Device", self.device, Qt.DockWidgetArea.RightDockWidgetArea)
 
         self._clipboard: list = []
+        self._machine: DeviceProfile | None = None
+        """The last machine connected; a new document takes its work area."""
         self._build_actions()
         self._build_menus()
         self._build_toolbars()
@@ -70,13 +74,14 @@ class MainWindow(QMainWindow):
         self.layers.changed.connect(self._changed)
         self.layers.current_changed.connect(self._layer_selected)
         self.device.ready_changed.connect(self._device_ready)
+        self.device.machine_opened.connect(self._machine_opened)
         self.canvas.edit_requested.connect(self.apply)
         self.canvas.selection_changed.connect(self._selection_changed)
         self.canvas.cursor_moved.connect(self._show_position)
         self.canvas.place_requested.connect(self._place)
 
         self.resize(1300, 850)
-        self._set_document(Document(), None)
+        self._set_document(self._blank_document(), None)
         if path:
             self._load(path)
 
@@ -252,6 +257,29 @@ class MainWindow(QMainWindow):
         self.device.set_document(document)
         self._refresh()
 
+    def _blank_document(self) -> Document:
+        if self._machine is None:
+            return Document()
+        return Document(width_mm=self._machine.width_mm, height_mm=self._machine.height_mm)
+
+    def _machine_opened(self, profile: DeviceProfile) -> None:
+        """Size the work area to the machine that was just connected and outline its best area.
+
+        Positions are the machine's own millimetres from the top-left corner, so the bed has to be the
+        machine's whole coordinate space: an LP5 framed on a 100 mm bed traces 30 mm off. The resize is an
+        ordinary undoable edit; nothing happens when the size already matches.
+        """
+        self._machine = profile
+        self.canvas.set_best_area(profile.best_area)
+        self.layers.set_machine(profile)
+        size = (profile.width_mm, profile.height_mm)
+        if (self.document.width_mm, self.document.height_mm) != size:
+            self.apply(SetWorkArea(*size))
+            self.canvas.fit()
+            self.statusBar().showMessage(
+                f"Work area set to {size[0]:g} × {size[1]:g} mm for {profile.name}", 8000
+            )
+
     def apply(self, command) -> None:
         """Execute a change and let everything catch up. The only way the document is ever modified."""
         if command is None:
@@ -301,10 +329,10 @@ class MainWindow(QMainWindow):
     def _layer_selected(self, index: int) -> None:
         self.canvas.target_layer = max(0, index)
 
-    def _device_ready(self, ready: bool) -> None:
+    def _device_ready(self, frame: bool, engrave: bool) -> None:
         """The panel's own buttons know this; the menu and the toolbar have to be told."""
-        self.act_frame.setEnabled(ready)
-        self.act_engrave.setEnabled(ready)
+        self.act_frame.setEnabled(frame)
+        self.act_engrave.setEnabled(engrave)
 
     def copy(self) -> None:
         self._clipboard = [self.document.object(i).clone() for i in self.canvas.selection]
@@ -393,7 +421,7 @@ class MainWindow(QMainWindow):
 
     def new_file(self) -> None:
         if self._confirm_discard():
-            self._set_document(Document(), None)
+            self._set_document(self._blank_document(), None)
 
     def open_file(self) -> None:
         if not self._confirm_discard():

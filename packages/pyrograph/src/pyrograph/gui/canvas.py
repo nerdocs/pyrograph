@@ -46,6 +46,7 @@ SNAP_PX = 6
 _BED = QColor("#ffffff")
 _BED_EDGE = QColor("#606060")
 _GRID = QColor("#d8d8d8")
+_BEST_AREA = QColor("#4dabf7")
 _INK = QColor("#101010")
 _OUTSIDE = QColor("#3a3a3a")
 _MARK = QColor("#1c7ed6")
@@ -117,6 +118,7 @@ class CanvasView(QGraphicsView):
         self._band_origin = Point()
         self._preview_base: dict[str, QTransform] = {}
         self._preview_bounds: Rect | None = None
+        self._best_area: Rect | None = None
 
         self.selection: list[str] = []
         self.target_layer = 0
@@ -134,6 +136,14 @@ class CanvasView(QGraphicsView):
         self.rebuild()
         self.fit()
         self.selection_changed.emit()
+
+    def set_best_area(self, area: Rect | None) -> None:
+        """Outline where the connected machine does its best work, or nothing for ``None``.
+
+        A property of the machine, not of the document, so it is not saved and not undone.
+        """
+        self._best_area = area
+        self.rebuild()
 
     def rebuild(self) -> None:
         """Redraw everything from the document. Call after any change to it."""
@@ -185,6 +195,21 @@ class CanvasView(QGraphicsView):
         pen = QPen(_GRID)
         pen.setCosmetic(True)
         scene.addPath(grid, pen)
+        self._draw_best_area()
+
+    def _draw_best_area(self) -> None:
+        if self._best_area is None:
+            return
+        area = self._best_area
+        pen = QPen(_BEST_AREA)
+        pen.setCosmetic(True)
+        pen.setWidth(2)
+        pen.setStyle(Qt.PenStyle.DashLine)
+        item = self.scene().addRect(area.x, area.y, area.width, area.height, pen)
+        # Only a guide to look at. A rectangle item counts its whole inside as hit, so a tooltip here
+        # popped up over most of an LP5's bed; it takes no mouse input at all.
+        item.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        item.setAcceptHoverEvents(False)
 
     def _draw_object(self, obj: DocumentObject, line_width_mm: float) -> None:
         if isinstance(obj, ImageObject):
