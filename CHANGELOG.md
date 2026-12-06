@@ -59,6 +59,17 @@
 - Layers open to list their objects. Selecting one there selects it on the canvas and the other way round;
   objects can be moved up and down their layer, dragged into another layer, renamed and deleted from the
   list, and layers can be dragged into a new order.
+- LP5 safe zone: the canvas draws LDS' "optimal laser engraving area" (the best area with rounded
+  corners, where the beam can't reach the bed) instead of the plain rectangle, and framing outside it
+  says so in the status bar, as LDS does, without refusing.
+- Vector jobs show the pass and the time elapsed instead of a percentage: on an LP5 the percentage of a
+  G-code file is the firmware's place in the file, 87–93 % within half a second.
+- A job the machine holds is shown as paused, with the pause button following it, as in LDS: an LP5 holds
+  a job it refuses to start and never resumes it by itself. A block (guard open, fan out) must hold for
+  three polls before a job is refused or stopped, since an LP5 reports a stale error 1 for a poll or two
+  after a frame or a job. `wait_until_done` stops a held job with an error instead of waiting forever.
+- Vector header comment corrected: an 8K header fails because the LP5 reads the box as 0.1 mm and refuses
+  anything past 1600 (error 6), not for an unknown reason.
 
 ## 0.2.0 — 2026-12-06
 

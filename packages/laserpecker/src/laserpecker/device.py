@@ -304,13 +304,21 @@ class LaserPecker:
         return file_id
 
     def wait_until_done(self, on_progress=None, poll: float = 1.0) -> p.Status:
-        """Poll the status until the job finishes or the device reports an error."""
+        """Poll the status until the job finishes or the device reports an error.
+
+        A job the device holds while it reports an error is stopped and reported as that error: an LP5
+        holds a job it refuses to start (guard open, fan unplugged) and never resumes it on its own, so
+        waiting would never end.
+        """
         while True:
             status = self.status()
             if on_progress:
                 on_progress(status)
             if status.mode == p.WorkMode.ERROR:
                 raise TransportError(f"device error: {status.error_text}")
+            if status.held and status.error:
+                self.abort()
+                raise TransportError(f"device held the job and it was stopped: {status.error_text}")
             if status.finished:
                 return status
             time.sleep(poll)

@@ -93,3 +93,21 @@ def test_packing_a_raster_keeps_every_pixel():
     # MSB first, 1 = skip, each row padded to a whole byte (docs/protocol.md §5.3).
     assert out.packed and out.payload == bytes([0b01001000, 0b10110000])
     assert packed(out) is out
+
+
+def test_dot_power_writes_burnt_pixels_as_the_grey_that_fires_at_that_power():
+    from laserpecker.imaging import Raster, with_dot_power
+
+    raster = Raster(4, 1, bytes([0, 255, 0, 255]), packed=False)
+    assert with_dot_power(raster, 100).payload == bytes([0, 255, 0, 255]), "full power is plain black"
+    assert with_dot_power(raster, 50).payload == bytes([127, 255, 127, 255]), "output 128 of 255"
+    assert with_dot_power(raster, 1).payload[0] == 255 - 16, "never so faint that the LP5 skips the dot"
+
+
+def test_dot_power_needs_room_for_a_level():
+    import pytest
+
+    from laserpecker.imaging import Raster, with_dot_power
+
+    with pytest.raises(ValueError):
+        with_dot_power(Raster(8, 1, bytes([0]), packed=True), 50)

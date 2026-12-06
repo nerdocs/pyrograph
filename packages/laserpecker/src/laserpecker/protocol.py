@@ -391,8 +391,14 @@ class Status:
     standard: int | None = None
 
     @property
+    def held(self) -> bool:
+        """A job is paused, or held by the device itself: an LP5 holds one it refuses to start (``mode`` 6,
+        ``w_state`` 4, error 1) and does not resume it when the cause goes away (measured)."""
+        return self.w_state == 4
+
+    @property
     def finished(self) -> bool:
-        return self.mode == WorkMode.IDLE and self.w_state != 4
+        return self.mode == WorkMode.IDLE and not self.held
 
     @property
     def error_text(self) -> str:

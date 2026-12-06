@@ -365,3 +365,40 @@ def test_a_vector_header_is_always_at_1k_whatever_the_layer_resolution():
     header = device.driver.transport.uploads[-1][:64]
     assert struct.unpack_from(">H", header, 17)[0] == 254
     assert struct.unpack_from(">HH", header, 13) == (600, 800)  # 60 mm, 80 mm at 10 px/mm
+
+
+def test_a_vector_job_reports_its_pass_but_no_percentage():
+    """An LP5's percentage on a G-code file is its place in the file (87–93 % at once), not the burn."""
+    from pyrograph.job import build_vector_job
+
+    device = LaserPeckerDevice(LaserPecker(_reporting_version(800)))
+    device.run(build_vector_job(_shapes_document(passes=2), 0), name="square")
+    status = device.status()
+    assert status.state is DeviceState.RUNNING
+    assert status.progress is None and status.current_pass == 1
+
+
+def test_a_raster_after_a_vector_job_has_its_percentage_back(png_bytes):
+    from pyrograph.job import build_vector_job
+
+    device = LaserPeckerDevice(LaserPecker(_reporting_version(800)))
+    device.run(build_vector_job(_shapes_document(), 0), name="square")
+    device.abort()
+    device.run(_lp5_job(png_bytes))
+    assert device.status().progress is not None
+
+
+def test_the_lp5_safe_zone_is_lds_rounded_rectangle():
+    """Straight on the middle 60 % of each side of the best area, curved corners through (26, 8)."""
+    from pyrograph.document import Point
+
+    inside = [(80, 80), (20, 80), (140, 80), (80, 0), (80, 160), (44, 0), (116, 160), (26, 8), (20, 40)]
+    outside = [(19.9, 80), (25, 5), (20, 10), (140, 150), (135, 2), (10, 80)]
+    assert all(LP5.in_safe_zone(Point(*p)) for p in inside)
+    assert not any(LP5.in_safe_zone(Point(*p)) for p in outside)
+    assert LP2.safe_zone == () and LP2.in_safe_zone(Point(0, 0)), "no zone, nothing outside it"
+
+
+def test_a_box_is_in_the_safe_zone_only_if_all_four_corners_are():
+    assert LP5.box_in_safe_zone(Rect(60, 80, 5, 5))
+    assert not LP5.box_in_safe_zone(Rect(20, 0, 120, 160)), "the whole best area reaches the corners"

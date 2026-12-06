@@ -42,7 +42,6 @@
 - `MockTransport` answers only what the driver asks for; it is no firmware simulator.
 - Only LP2 and LP5 device data is present (`laserpecker.models`); LP3, LP4 and the rest of LDS' device table
   are not filled in.
-- LP5: whether the machine itself refuses to fire while it reports "not in a safe state" is untested.
 - **Decode LDS' `0x30` point files and test them on an LP5 one day.** It is what LDS sends both an LP5 and an
   LP2 (firmware 3.14+, `data_format_30`) for vectors; LDS' encoder is `svg_to_points_wasm` in the same
   WebAssembly module as `svg2gcode`, so it can be run on test drawings, and both firmwares hold the
@@ -74,6 +73,10 @@
   difference to a butt cap is half a line width, and round is what keeps icon dots alive.
 - Filling uses the even-odd rule for every object; SVG's `fill-rule: nonzero` is not honoured. It differs
   only where a path overlaps itself.
+- **LP5 safe zone: the shape is LDS', unverified.** The canvas draws LDS' rounded rectangle and framing
+  outside it gives LDS' note, nothing more. Whether its corner curves keep the beam on the bed is still to
+  test (an LDS outline burn, laserpecker-lp5 `docs/test-plan.md`); a tighter shape or a refusal before
+  engraving may follow from that. Only the frame's four corners are checked, as in LDS.
 - **No spooler.** `LaserDevice.run()` blocks until the job is handed over and the caller polls
   `status()`. A queue with priorities (`docs/architecture.md`) is only worth building once the GUI
   needs to stay responsive.

@@ -52,6 +52,9 @@ PASTE_OFFSET_MM = 2.0
 
 GRID_STEPS = (1.0, 2.0, 5.0, 10.0, 20.0)
 
+NOTICE_MS = 15000
+"""How long a device notice stays in the status bar — long enough to read while the frame runs."""
+
 
 class MainWindow(QMainWindow):
     """One window, one document."""
@@ -78,6 +81,7 @@ class MainWindow(QMainWindow):
         self.layers.objects_selected.connect(self.canvas.set_selection)
         self.device.ready_changed.connect(self._device_ready)
         self.device.machine_opened.connect(self._machine_opened)
+        self.device.notice.connect(lambda text: self.statusBar().showMessage(text, NOTICE_MS))
         self.canvas.edit_requested.connect(self.apply)
         self.properties.edit_requested.connect(self.apply)
         self.properties.lock_proportions.toggled.connect(lambda on: setattr(self.canvas, "lock_proportions", on))
@@ -298,7 +302,7 @@ class MainWindow(QMainWindow):
         machine's whole coordinate space: an LP5 framed on a 100 mm bed traces 30 mm off. The document
         itself does not change; whatever no longer fits is marked on the canvas and refused by Engrave.
         """
-        self.canvas.set_bed(profile.area, profile.best_area)
+        self.canvas.set_bed(profile.area, profile.best_area, profile.safe_zone)
         settings.remember_bed(profile.area, profile.best_area)
         self.layers.set_machine(profile)
         problem = profile.outside(self.document.bounds())

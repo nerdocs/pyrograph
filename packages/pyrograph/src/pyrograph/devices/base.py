@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol
 
-from ..document import Rect
+from ..document import Point, Rect
 from ..job import RasterJob, wants_raster
 
 
@@ -99,6 +99,13 @@ class DeviceProfile:
     The work area has to be the full coordinate space, or every position lands shifted; this rectangle lets
     the editor show where the good part is."""
 
+    safe_zone: tuple[Point, ...] = ()
+    """The outline, as a closed polygon in device millimetres, outside which the machine should not be asked
+    to burn, where it has one. Empty where the whole work area is fine.
+
+    An LP5's beam can't reach the bed in the outer corners of its best area, and its firmware only clamps
+    to the rectangle; LDS draws this shape and warns when a frame goes outside it."""
+
     raster: bool = True
     """The device runs bitmaps."""
 
@@ -159,6 +166,20 @@ class DeviceProfile:
             return False
         return wants_raster(layer)
 
+    def in_safe_zone(self, point: Point) -> bool:
+        """Whether ``point`` is inside :attr:`safe_zone` or on its edge. Always true where there is none."""
+        return not self.safe_zone or inside_polygon(point, self.safe_zone)
+
+    def box_in_safe_zone(self, box: Rect) -> bool:
+        """Whether all four corners of ``box`` are in the safe zone — the check LDS makes before framing."""
+        corners = (
+            Point(box.x, box.y),
+            Point(box.x + box.width, box.y),
+            Point(box.x, box.y + box.height),
+            Point(box.x + box.width, box.y + box.height),
+        )
+        return all(self.in_safe_zone(corner) for corner in corners)
+
     def nearest_dpi(self, dpi: float) -> float:
         """The supported resolution closest to ``dpi`` — a layer may ask for anything.
 
@@ -168,6 +189,25 @@ class DeviceProfile:
         if not self.dpi_steps:
             return dpi
         return min(self.dpi_steps, key=lambda step: abs(step - dpi))
+
+
+def inside_polygon(point: Point, polygon: tuple[Point, ...], tolerance: float = 1e-6) -> bool:
+    """Whether ``point`` lies inside ``polygon`` (closed implicitly) or within ``tolerance`` mm of its edge."""
+    inside = False
+    count = len(polygon)
+    for index in range(count):
+        a, b = polygon[index], polygon[(index + 1) % count]
+        # On the edge counts as inside: a job drawn right up to the zone's straight sides is fine.
+        dx, dy = b.x - a.x, b.y - a.y
+        length2 = dx * dx + dy * dy
+        t = 0.0 if length2 == 0 else max(0.0, min(1.0, ((point.x - a.x) * dx + (point.y - a.y) * dy) / length2))
+        if (point.x - a.x - t * dx) ** 2 + (point.y - a.y - t * dy) ** 2 <= tolerance * tolerance:
+            return True
+        if (a.y > point.y) != (b.y > point.y):
+            crossing = a.x + (point.y - a.y) * dx / dy
+            if point.x < crossing:
+                inside = not inside
+    return inside
 
 
 class LaserDevice(Protocol):

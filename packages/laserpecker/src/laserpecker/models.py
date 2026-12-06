@@ -69,6 +69,14 @@ class Model:
 
     lasers: tuple[LaserSource, ...] = field(default_factory=tuple)
 
+    safe_zone_ratio: tuple[float, float] | None = None
+    """How much of each side of the best area is straight in LDS' "optimal laser engraving area" (its
+    ``validWidthRatio``, ``validHeightRatio``): a rectangle with curved corners drawn on the best area, outside
+    which LDS warns when framing. ``None`` where LDS draws none.
+
+    On an LP5 the beam can't reach the bed in the outer corners of the best area: a burnt outline of it faded
+    there. The firmware only clamps to the rectangle, so the corners are the client's to keep away from."""
+
     packed_versions: tuple[tuple[int, int], ...] = ()
     """``SW_Version`` ranges that accept 1-bit packed rasters (LDS ``supportDitheringRange``)."""
 
@@ -162,6 +170,7 @@ LP5 = Model(
     versions=((800, 899), (8000, 8499)),
     area_mm=(160.0, 160.0),
     best_area_mm=(120.0, 160.0),
+    safe_zone_ratio=(0.6, 0.6),
     # 4K and 8K share px 1 in LDS; the header's DPI field tells them apart.
     dpi_px={254.0: 4, 508.0: 2, 846.66666: 1, 1270.0: 1},
     dpi_names={254.0: "1K", 508.0: "2K", 846.66666: "4K", 1270.0: "8K"},

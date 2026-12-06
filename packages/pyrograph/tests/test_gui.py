@@ -1703,6 +1703,18 @@ def test_progress_names_the_pass_and_covers_the_whole_layer():
     assert job_progress("Logo", 3, running(40, None)) == ("engraving Logo", 40)  # a machine that does not say
 
 
+def test_without_a_percentage_the_label_says_the_pass_and_the_time():
+    from pyrograph.devices import DeviceState, DeviceStatus
+    from pyrograph.gui.device import UNKNOWN, job_progress
+
+    vector = DeviceStatus(DeviceState.RUNNING, progress=None, current_pass=2)
+    assert job_progress("Logo", 3, vector, 75.4) == ("engraving Logo, pass 2 of 3 — 1:15", UNKNOWN)
+    assert job_progress("Logo", 1, vector, 5) == ("engraving Logo — 0:05", UNKNOWN)
+    stale = DeviceStatus(DeviceState.RUNNING, progress=None, current_pass=20)
+    assert job_progress("Logo", 3, stale, 0) == ("engraving Logo — 0:00", UNKNOWN)
+    assert job_progress("Logo", 3, vector) == ("engraving Logo, pass 2 of 3", UNKNOWN)
+
+
 def test_a_three_pass_job_counts_its_passes_and_the_bar_only_goes_up(app, png_bytes):
     from pyrograph.devices import LaserPeckerDevice
     from pyrograph.gui.device import DeviceWorker
@@ -1750,3 +1762,118 @@ def test_the_wheel_zooms_around_the_pointer(app, drawing, start):
     after = view.mapToScene(at)
     assert view.transform().m11() > before_scale * 1.5  # it did zoom
     assert (after.x(), after.y()) == pytest.approx((under.x(), under.y()), abs=0.5)
+
+
+def _flaky_error(transport, bad_polls):
+    """Make the transport report error 1 on the given status polls only (counting from 0)."""
+    original = transport._status
+    count = {"n": 0}
+
+    def status():
+        transport.error = 1 if count["n"] in bad_polls else 0
+        count["n"] += 1
+        return original()
+
+    transport._status = status
+
+
+def test_a_stale_error_for_one_poll_does_not_refuse_the_job(app, png_bytes):
+    """An LP5 can report error 1 for a poll right after a frame or a job; asking again must clear it."""
+    from pyrograph.devices import LaserPeckerDevice
+    from pyrograph.gui.device import DeviceWorker
+
+    worker = DeviceWorker()
+    worker.device = LaserPeckerDevice.mock(sw_version=800)
+    _flaky_error(worker.device.driver.transport, bad_polls={0})
+    said: list[str] = []
+    worker.failed.connect(said.append)
+    document = Document(layers=[Layer(objects=[ImageObject(data=png_bytes, width_mm=10.0, height_mm=10.0)])])
+    worker.engrave(document, "test")
+    assert not said, said
+    assert worker.device.driver.transport.uploads, "the job was refused"
+
+
+def test_a_stale_error_for_one_poll_mid_job_does_not_abort_it(app, png_bytes):
+    from laserpecker.protocol import Func
+
+    from pyrograph.devices import LaserPeckerDevice
+    from pyrograph.gui.device import DeviceWorker
+
+    worker = DeviceWorker()
+    worker.device = LaserPeckerDevice.mock(sw_version=800)
+    transport = worker.device.driver.transport
+    _flaky_error(transport, bad_polls={2})
+    said: list[str] = []
+    worker.failed.connect(said.append)
+    document = Document(layers=[Layer(objects=[ImageObject(data=png_bytes, width_mm=10.0, height_mm=10.0)])])
+    worker.engrave(document, "test")
+    assert not said, said
+    assert Func.STOP not in [frame[3] for frame in transport.commands[-3:]], "the job was aborted"
+
+
+def test_a_job_the_machine_refuses_is_stopped_and_reported(app, png_bytes):
+    """Error 1 that holds: the LP5 holds the job without burning; the worker must stop it and say why."""
+    from laserpecker.protocol import Func
+
+    from pyrograph.devices import LaserPeckerDevice
+    from pyrograph.gui.device import DeviceWorker
+
+    worker = DeviceWorker()
+    worker.device = LaserPeckerDevice.mock(sw_version=800)
+    transport = worker.device.driver.transport
+    transport.holds_unsafe_jobs = True
+    original = transport._status
+
+    def guard_opens_after_the_start_check():
+        reply = original()
+        transport.error = 1  # the check saw it shut; it is open by the time the job starts
+        return reply
+
+    transport._status = guard_opens_after_the_start_check
+    said: list[str] = []
+    worker.failed.connect(said.append)
+    document = Document(layers=[Layer(objects=[ImageObject(data=png_bytes, width_mm=10.0, height_mm=10.0)])])
+    worker.engrave(document, "test")
+    assert any("Engraving stopped" in text for text in said), said
+    assert Func.STOP in [frame[3] for frame in transport.commands[-3:]]
+
+
+def test_the_pause_button_follows_a_job_the_machine_holds(app):
+    from pyrograph.devices import DeviceState, DeviceStatus
+    from pyrograph.gui.device import DevicePanel
+
+    panel = DevicePanel()
+    panel._busy = True
+    panel._show_status(DeviceStatus(DeviceState.PAUSED))
+    assert panel.pause_button.isChecked(), "held by the machine, but Pause still offered"
+    panel._show_status(DeviceStatus(DeviceState.RUNNING))
+    assert not panel.pause_button.isChecked()
+    panel.shutdown()
+
+
+def _square(x, y, size):
+    from pyrograph.document import Path, PathObject
+
+    return PathObject(path=Path.rect(x, y, size, size))
+
+
+def test_framing_outside_the_safe_zone_says_so_but_still_frames(app):
+    """LDS' note when a frame leaves the optimal area: a word in passing, not a refusal."""
+    from pyrograph.devices import LP5
+    from pyrograph.gui.device import OUTSIDE_SAFE_ZONE, DevicePanel
+
+    panel = DevicePanel()
+    panel._profile = LP5
+    notes: list[str] = []
+    frames: list = []
+    panel.notice.connect(notes.append)
+    panel.frame_requested.connect(lambda bounds, power: frames.append(bounds))
+    corner = Document(layers=[Layer(objects=[_square(21, 1, 5)])])
+    panel.set_document(corner)
+    panel.frame()
+    assert notes == [OUTSIDE_SAFE_ZONE] and len(frames) == 1
+    centre = Document(layers=[Layer(objects=[_square(78, 78, 5)])])
+    panel.set_document(centre)
+    panel.frame()
+    assert notes == [OUTSIDE_SAFE_ZONE] and len(frames) == 2, "the centre is fine"
+    panel.shutdown()

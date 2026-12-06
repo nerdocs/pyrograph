@@ -13,6 +13,7 @@ from the GUI thread.
 from __future__ import annotations
 
 import copy
+import time
 
 from PySide6.QtCore import QCoreApplication, QObject, QThread, QTimer, Signal, Slot
 from PySide6.QtWidgets import (
@@ -45,8 +46,21 @@ WAIT_STEP_MS = 200
 START_TIMEOUT_MS = 5000
 """How long a device may take to report itself running after it has been handed a job."""
 
+BLOCK_CONFIRMATIONS = 3
+"""How many replies in a row must say a job is blocked before it is refused or stopped.
+
+An LP5 reports a stale error 1 for a poll or two right after a frame or a job (measured), and a block
+read from one of those would refuse or kill a job for nothing. The machine itself refuses to start a job
+while error 1 holds, so a short wait here costs no safety."""
+
+BLOCK_RECHECK_MS = 400
+"""The pause between those replies when a job is about to start."""
+
 _ACTIVE = (DeviceState.RUNNING, DeviceState.PAUSED)
 """States that mean the job is not over — a paused machine has not finished, it is waiting."""
+
+OUTSIDE_SAFE_ZONE = "Out of the optimal laser engraving area — the beam may not reach the bed in the corners"
+"""Said when a frame's corners leave the machine's safe zone; LDS' words, plus why it matters."""
 
 UNKNOWN = -1
 """Percentage stand-in for a device that cannot say how far it has come; drawn as a busy bar."""
@@ -74,16 +88,25 @@ _COLOUR = {
 }
 
 
-def job_progress(label: str, passes: int, state: DeviceStatus) -> tuple[str, int]:
+def job_progress(label: str, passes: int, state: DeviceStatus, elapsed_s: float | None = None) -> tuple[str, int]:
     """The progress bar's label and percentage for a layer burning ``passes`` times.
 
     A machine that says which pass is running gets "pass 2 of 3" in the label, and the bar covers the
     whole layer rather than restarting at every pass: (pass − 1 + that pass's percentage) ÷ passes. A pass
     number outside 1..passes is ignored; an LP5 repeats the previous job's once right after the start.
+
+    Where the machine has no percentage the bar is a busy one, and the label says what is known instead:
+    the pass, where the machine says, and how long the layer has been burning (``elapsed_s``).
     """
-    if state.progress is None:
-        return f"engraving {label}", UNKNOWN
     current = state.current_pass
+    if state.progress is None:
+        text = f"engraving {label}"
+        if passes > 1 and current is not None and 1 <= current <= passes:
+            text += f", pass {current} of {passes}"
+        if elapsed_s is not None:
+            minutes, seconds = divmod(int(elapsed_s), 60)
+            text += f" — {minutes}:{seconds:02d}"
+        return text, UNKNOWN
     if current is not None and current > passes:
         return f"engraving {label}", 0  # the previous job's numbers, repeated once after the start
     if passes > 1 and current is not None and current >= 1:
@@ -176,10 +199,17 @@ class DeviceWorker(QObject):
         """Ask the device whether a job may start right now; the reason if not, empty if it may.
 
         Asked again at the moment of starting, not taken from the last poll: a guard opened a second ago
-        must stop the job, and the button the user pressed was enabled before that.
+        must stop the job, and the button the user pressed was enabled before that. A block is asked about
+        a few times before it counts: an LP5 can report a stale error 1 for a poll or two right after a
+        frame or a job, with the guard shut and the fan in (measured).
         """
-        status = self.device.status()
-        self.status.emit(status)
+        for attempt in range(BLOCK_CONFIRMATIONS):
+            if attempt:
+                QThread.msleep(BLOCK_RECHECK_MS)
+            status = self.device.status()
+            self.status.emit(status)
+            if not status.blocked:
+                return ""
         return status.blocked
 
     def _warn_if_guessed(self, device: LaserDevice) -> None:
@@ -359,17 +389,22 @@ class DeviceWorker(QObject):
         """
         started = False
         waited_ms = 0
+        blocked_polls = 0
+        began = time.monotonic()
         while not self._stop:
             state = self.device.status()
             self.status.emit(state)
+            blocked_polls = blocked_polls + 1 if state.blocked else 0
             if state.state is DeviceState.ASLEEP:
                 # Put to sleep mid-job: it ignores commands now, an abort included, and the job did not
                 # finish. Say so rather than letting the wait read it as done.
                 self._stop = True
                 self.failed.emit(f"Engraving interrupted: the machine is {state.message or 'asleep'}")
                 return
-            if state.blocked:
+            if blocked_polls >= BLOCK_CONFIRMATIONS:
                 # The guard opened mid-job, say. Whatever the machine does on its own, the job ends here.
+                # An LP5 holds a job it refuses (paused, nothing burns) and never resumes it by itself, so
+                # stopping is also what clears that.
                 self._stop = True
                 self.device.abort()
                 self.failed.emit(f"Engraving stopped: {state.blocked}")
@@ -378,7 +413,7 @@ class DeviceWorker(QObject):
                 started = True
             elif started or waited_ms >= START_TIMEOUT_MS:
                 return
-            self.progress.emit(*job_progress(label, passes, state))
+            self.progress.emit(*job_progress(label, passes, state, time.monotonic() - began))
             QCoreApplication.processEvents()
             QThread.msleep(WAIT_STEP_MS)
             waited_ms += WAIT_STEP_MS
@@ -439,6 +474,10 @@ class DevicePanel(QWidget):
     size the work area to it."""
 
     leave_free_mode_requested = Signal()
+
+    notice = Signal(str)
+    """Something worth a passing word that needs no answer, like LDS' toasts: the window shows it in its
+    status bar."""
 
     laser_offsets_changed = Signal(object)
     """The alignment of the lasers was loaded or edited: ``{wavelength: (dx, dy)}`` in mm."""
@@ -719,6 +758,9 @@ class DevicePanel(QWidget):
         if bounds is None:
             QMessageBox.information(self, "Frame", "Nothing to frame — the document is empty.")
             return
+        if self._profile is not None and not self._profile.box_in_safe_zone(bounds):
+            # LDS' check and wording: a note, not a refusal — the frame still runs.
+            self.notice.emit(OUTSIDE_SAFE_ZONE)
         self.frame_requested.emit(bounds, 1)
 
     def stop_frame(self) -> None:
@@ -841,6 +883,13 @@ class DevicePanel(QWidget):
         if status.blocked != self._blocked or asleep != self._asleep:
             self._blocked, self._asleep = status.blocked, asleep
             self._update_buttons()
+        if self._busy and status.state in _ACTIVE:
+            # The toggle follows the machine, as LDS' does: a job can be held without anyone here pressing
+            # Pause — an LP5 holds one it refuses to start, and the machine has a pause button — and Resume must
+            # then be one press away, not two. Set without emitting, or it would send the state back.
+            self.pause_button.blockSignals(True)
+            self.pause_button.setChecked(status.state is DeviceState.PAUSED)
+            self.pause_button.blockSignals(False)
         if self._framing and status.state is not DeviceState.ERROR:
             # The panel names what was started; the device only ever knows it is "running" — and for the
             # first poll after the command, not even that. An error is the one thing worth interrupting

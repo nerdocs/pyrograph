@@ -12,14 +12,41 @@ from laserpecker.gcode import vector_gcode
 from laserpecker.protocol import ProtocolError, Query, Status, WorkMode, parse_name, print_start, query
 from laserpecker.transport import MockTransport, TransportError
 
-from ..document import Rect
+from ..document import Point, Rect
 from ..job import RasterJob, VectorJob
 from .base import DeviceProfile, DeviceState, DeviceStatus, LaserOption
+
+
+def rounded_zone(area: Rect, ratio_w: float, ratio_h: float, steps: int = 16) -> tuple[Point, ...]:
+    """LDS' "optimal laser engraving area" on ``area``, as a polygon.
+
+    The same shape LDS' canvas draws (``__render``): each side keeps its middle ``ratio`` straight, centred,
+    and each corner is a quadratic curve from the end of one straight to the start of the next, with the
+    area's corner as its control point. The curves are flattened into ``steps`` segments each.
+    """
+    x0, y0, w, h = area.x, area.y, area.width, area.height
+    half_w, half_h = w * ratio_w / 2, h * ratio_h / 2
+    cx, cy = x0 + w / 2, y0 + h / 2
+    x1, y1 = x0 + w, y0 + h
+    corners = (  # (start, control, end) for each corner, going round clockwise on screen from the top
+        ((x1 - (w / 2 - half_w), y0), (x1, y0), (x1, cy - half_h)),
+        ((x1, cy + half_h), (x1, y1), (cx + half_w, y1)),
+        ((cx - half_w, y1), (x0, y1), (x0, cy + half_h)),
+        ((x0, cy - half_h), (x0, y0), (cx - half_w, y0)),
+    )
+    points: list[Point] = []
+    for (sx, sy), (kx, ky), (ex, ey) in corners:
+        for step in range(steps + 1):
+            t = step / steps
+            u = 1 - t
+            points.append(Point(u * u * sx + 2 * u * t * kx + t * t * ex, u * u * sy + 2 * u * t * ky + t * t * ey))
+    return tuple(points)
 
 
 def profile_for_model(model: models.Model) -> DeviceProfile:
     """The application's view of a LaserPecker model: its work area, resolutions and capabilities."""
     best = model.best_area_rect()
+    zone = rounded_zone(Rect(*best), *model.safe_zone_ratio) if best and model.safe_zone_ratio else ()
     return DeviceProfile(
         name=model.name,
         width_mm=model.area_mm[0],
@@ -34,6 +61,7 @@ def profile_for_model(model: models.Model) -> DeviceProfile:
         if len(model.lasers) > 1
         else (),
         best_area=Rect(*best) if best else None,
+        safe_zone=zone,
         raster=True,
         # Vector jobs go as G-code files (0x20) where the model runs them; the LP2's own line format
         # (0x40) is not decoded.
@@ -50,7 +78,7 @@ LP2 = profile_for_model(models.LP2)
 LP5 = profile_for_model(models.LP5)
 
 VECTOR_HEADER_DPI = 254.0
-"""The resolution a vector job's header is given at (1K): the one every vector job that burnt was sent with."""
+"""The resolution a vector job's header is given at (1K), as LDS always sends it: 10 px per mm."""
 
 
 def query_name(driver: LaserPecker) -> str:
@@ -111,6 +139,10 @@ class LaserPeckerDevice:
         """Whether the device is in free mode (engraving allowed without the guard). PyroGraph does not
         support it on a model with a checked interlock: while it is on, no job may start. ``None`` if the
         device did not say, or on a model where it is not looked at."""
+        self._vector_job = False
+        """Whether the job last started is a vector (G-code file) job, whose percentage means nothing: for
+        those the status byte is the firmware's place in the file, not how far the burn has come (an LP5
+        reads 87–93 % within half a second, and ends at 93 %)."""
 
     def _read_identity(self) -> str:
         try:
@@ -142,14 +174,15 @@ class LaserPeckerDevice:
         except TransportError as error:
             return DeviceStatus(DeviceState.OFFLINE, message=str(error))
         blocked = blocked_reason(raw, self.free_mode, self.model)
-        if raw.w_state == 4:  # held — the same value the driver's status uses to mean "not finished"
-            return DeviceStatus(DeviceState.PAUSED, progress=raw.rate, blocked=blocked, current_pass=raw.print_times)
+        progress = None if self._vector_job else raw.rate
+        if raw.held:  # paused, or a job the machine refused to start and holds
+            return DeviceStatus(DeviceState.PAUSED, progress=progress, blocked=blocked, current_pass=raw.print_times)
         state = _STATE.get(raw.mode, DeviceState.IDLE)
         message = raw.error_text if state is DeviceState.ERROR else ASLEEP if state is DeviceState.ASLEEP else ""
         # Status byte 18 is the pass that is burning, from 1 (measured on an LP5 over three passes).
         current_pass = raw.print_times if state is DeviceState.RUNNING else None
         return DeviceStatus(
-            state, progress=raw.rate, message=message, blocked=blocked, current_pass=current_pass
+            state, progress=progress, message=message, blocked=blocked, current_pass=current_pass
         )
 
     def frame(self, bounds: Rect, power: int = 1) -> None:
@@ -168,6 +201,7 @@ class LaserPeckerDevice:
             self.free_mode = self._read_free_mode()
             if self.free_mode:
                 raise ValueError(f"Not engraving: {FREE_MODE} — switch it off in the vendor app or reconnect")
+        self._vector_job = isinstance(job, VectorJob)
         if isinstance(job, VectorJob):
             self._run_vector(job, name, progress)
             return
@@ -194,10 +228,11 @@ class LaserPeckerDevice:
         pixels, which is all print start learns of where the job is. Speed and power come from print start
         as for a raster; the file's own ``F`` and ``S`` are overridden.
 
-        The header's box is always given at :data:`VECTOR_HEADER_DPI`, not at the layer's resolution: the
-        same job sent with an 8K (1270 dpi) header ran its passes without firing at all (measured on an
-        LP5), while every 1K one burnt. A vector layer has no resolution of its own, and the one a layer
-        kept from being raster must not decide whether it burns.
+        The header's box is always given at :data:`VECTOR_HEADER_DPI`, not at the layer's resolution. An
+        LP5 reads the box and origin as 0.1 mm whatever the header's dpi field says, and refuses the job
+        (error 6, one beep, nothing burns) when ``nx + w`` or ``ny + h`` passes 1600 (firmware 8.0.9
+        ``0x0802beb4``, and measured): at 8K most positions on the bed do. LDS offers no resolution for a
+        vector layer either, so it always sends 1K.
         """
         if not self.model.gcode_files:
             raise ValueError(f"{self.profile.name} cannot run vector jobs; switch the layer to raster")

@@ -140,6 +140,7 @@ class CanvasView(QGraphicsView):
         self.bed = Rect(0.0, 0.0, 100.0, 100.0)
         """The machine's whole coordinate space. Set with :meth:`set_bed`."""
         self._best_area: Rect | None = None
+        self._safe_zone: tuple = ()
 
         self._pan_from = None
         """Where a middle-button pan last was, in view pixels, while one is under way."""
@@ -164,12 +165,15 @@ class CanvasView(QGraphicsView):
         self.fit()
         self.selection_changed.emit()
 
-    def set_bed(self, bed: Rect, best_area: Rect | None = None) -> None:
+    def set_bed(self, bed: Rect, best_area: Rect | None = None, safe_zone: tuple = ()) -> None:
         """Draw the machine's bed, outlining where it does its best work (``best_area``) if it says.
 
+        Where the machine has a safe zone (:attr:`~pyrograph.devices.DeviceProfile.safe_zone`) that is drawn
+        instead of the plain rectangle, as LDS does: its corners are where the beam can't reach the bed.
         A property of the machine, not of the document, so it is not saved and not undone.
         """
         self.bed, self._best_area = bed, best_area
+        self._safe_zone = tuple(safe_zone)
         self.rebuild()
         self.fit()
 
@@ -239,7 +243,15 @@ class CanvasView(QGraphicsView):
         pen.setCosmetic(True)
         pen.setWidth(2)
         pen.setStyle(Qt.PenStyle.DashLine)
-        item = self.scene().addRect(area.x, area.y, area.width, area.height, pen)
+        if self._safe_zone:
+            outline = QPainterPath()
+            outline.moveTo(self._safe_zone[0].x, self._safe_zone[0].y)
+            for point in self._safe_zone[1:]:
+                outline.lineTo(point.x, point.y)
+            outline.closeSubpath()
+            item = self.scene().addPath(outline, pen)
+        else:
+            item = self.scene().addRect(area.x, area.y, area.width, area.height, pen)
         # Only a guide to look at. A rectangle item counts its whole inside as hit, so a tooltip here
         # popped up over most of an LP5's bed; it takes no mouse input at all.
         item.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
