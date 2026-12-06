@@ -2,6 +2,32 @@
 
 ## 0.2.0 — 2026-12-06
 
+- LaserPecker 5 support, verified on an LP5 (firmware 8.0.0): the model is read from the firmware version
+  and sets the work area (160 × 160 mm, best area 120 × 160 outlined), resolutions and lasers, from LDS'
+  device table. An unknown model falls back to the LP2 and says so.
+- Laser and pulse frequency per layer: 450 nm or 1064 nm on the LP5, 26–60 kHz for the 1064 nm laser, sent
+  the way LDS sends them; a laser or frequency the machine lacks is refused before anything is uploaded.
+- Resolution presets (1K / 2K / 4K / 8K) beside the DPI field, from the machine's own names.
+- LP5 rasters are sent packed (`0x60`), as LDS sends them. The LP5's unpacked runner burns every
+  right-to-left row wrongly (a line straight across, or nothing); the packed one burns both directions and
+  applies the layer's power. The LP2 keeps unpacked rasters.
+- On the LP5, engraving is blocked while the device reports "not in a safe state" (guard open or fan
+  unplugged), re-checked at the start of every layer, and a running job is stopped when it appears. Framing
+  stays allowed. Free mode is detected and not supported; PyroGraph offers to switch it back off. Per model
+  (`Model.safety_interlock`): the LP2 reports the same error after boot and engraves regardless, so it is
+  left as it was.
+- Device settings read and write (`func 0x06`, byte-identical to LDS), verified by toggling free mode on an LP5.
+- Ctrl+C in the terminal closes the window the way File → Quit does.
+- An LP5 on standby (long press of its pause button) shows as "asleep" instead of idle: it ignores commands,
+  so Frame and Engrave are off until it is woken on the machine, and a job it falls asleep in is reported
+  as interrupted. No command found wakes it.
+- Laser parameters a version does not know are left out when a `.pyg` opens, and named in a warning.
+- The bed belongs to the machine, not the document: connecting changes nothing; objects off the bed are refused.
+- `laserpecker` driver identifies its model itself; CLI takes `--resolution 1K` (and `dither --model`), not `--px`.
+- Free mode is read again before every job, not only on connecting.
+
+## 0.1.0 — 2026-09-08
+
 - Protocol specification reverse engineered from LaserPecker Design Space 2.12.1 (`docs/protocol.md`).
 - Frame encoder/decoder, command builders and reply parsers; frames verified byte-identical to the vendor encoder.
 - Serial (CH340, 460800 baud) and Bluetooth LE transports with a shared blocking interface.
@@ -81,26 +107,3 @@
 - Fixed: a galvo job with more than one pass uploaded each pass but only ever marked the first.
 - Fixed: a hidden SVG group was imported anyway, and `style="display:none"` — Inkscape's spelling — was ignored.
 - Fixed: SVG arc flags written without a separator (`a5 5 0 0130 0`) made the import fail.
-- LaserPecker 5 support, verified on an LP5 (firmware 8.0.0): the model is read from the firmware version
-  and sets the work area (160 × 160 mm, best area 120 × 160 outlined), resolutions and lasers, from LDS'
-  device table. An unknown model falls back to the LP2 and says so.
-- Laser and pulse frequency per layer: 450 nm or 1064 nm on the LP5, 26–60 kHz for the 1064 nm laser, sent
-  the way LDS sends them; a laser or frequency the machine lacks is refused before anything is uploaded.
-- Resolution presets (1K / 2K / 4K / 8K) beside the DPI field, from the machine's own names.
-- LP5 rasters are sent packed (`0x60`), as LDS sends them. The LP5's unpacked runner burns every
-  right-to-left row wrongly (a line straight across, or nothing); the packed one burns both directions and
-  applies the layer's power. The LP2 keeps unpacked rasters.
-- On the LP5, engraving is blocked while the device reports "not in a safe state" (guard open or fan
-  unplugged), re-checked at the start of every layer, and a running job is stopped when it appears. Framing
-  stays allowed. Free mode is detected and not supported; PyroGraph offers to switch it back off. Per model
-  (`Model.safety_interlock`): the LP2 reports the same error after boot and engraves regardless, so it is
-  left as it was.
-- Device settings read and write (`func 0x06`, byte-identical to LDS), verified by toggling free mode on an LP5.
-- Ctrl+C in the terminal closes the window the way File → Quit does.
-- An LP5 on standby (long press of its pause button) shows as "asleep" instead of idle: it ignores commands,
-  so Frame and Engrave are off until it is woken on the machine, and a job it falls asleep in is reported
-  as interrupted. No command found wakes it.
-- Laser parameters a version does not know are left out when a `.pyg` opens, and named in a warning.
-- The bed belongs to the machine, not the document: connecting changes nothing; objects off the bed are refused.
-- `laserpecker` driver identifies its model itself; CLI takes `--resolution 1K` (and `dither --model`), not `--px`.
-- Free mode is read again before every job, not only on connecting.
