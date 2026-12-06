@@ -83,3 +83,13 @@ def test_moving_or_rescaling_an_image_changes_the_file_id():
     assert file_id_for_raster(raster, 100, 0, 4, 254.0) != at_origin
     assert file_id_for_raster(raster, 0, 100, 4, 254.0) != at_origin
     assert file_id_for_raster(raster, 0, 0, 2, 508.0) != at_origin
+
+
+def test_packing_a_raster_keeps_every_pixel():
+    from laserpecker.imaging import Raster, packed
+
+    raster = Raster(5, 2, bytes([0, 255, 0, 0, 255, 255, 0, 255, 255, 0]), packed=False)
+    out = packed(raster)
+    # MSB first, 1 = skip, each row padded to a whole byte (docs/protocol.md §5.3).
+    assert out.packed and out.payload == bytes([0b01001000, 0b10110000])
+    assert packed(out) is out

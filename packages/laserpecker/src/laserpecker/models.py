@@ -54,6 +54,16 @@ class Model:
     packed_versions: tuple[tuple[int, int], ...] = ()
     """``SW_Version`` ranges that accept 1-bit packed rasters (LDS ``supportDitheringRange``)."""
 
+    packed_rasters: bool = False
+    """Send every raster packed (``0x60``, one bit per pixel) rather than one byte per pixel (``0x10``).
+
+    LDS does this for the LP5, whose device entry lists no ``supportDitheringRange`` (its
+    ``getVersionKey`` then answers "compress"). It matters: the LP5's ``0x10`` runner (firmware 8.0.9,
+    ``0x080283cc``) scans rows back and forth but, on every right-to-left row, fires each dot at the level
+    of the row's *last* pixel. So half the rows burn a line or nothing. The ``0x60`` runner reads both
+    directions correctly and applies print start's power. Measured on an LP5: packed squares burnt in both
+    directions and at the power asked for. The LP2 keeps its unpacked rasters, which work."""
+
     @property
     def has_frequency(self) -> bool:
         """Some laser on this model takes a pulse frequency (LDS ``hasFrequency``)."""
@@ -92,6 +102,7 @@ LP5 = Model(
     dpi_px={254.0: 4, 508.0: 2, 846.66666: 1, 1270.0: 1},
     dpi_names={254.0: "1K", 508.0: "2K", 846.66666: "4K", 1270.0: "8K"},
     lasers=(LaserSource(0, 450, 20), LaserSource(1, 1064, 20, frequency_khz=(26, 60))),
+    packed_rasters=True,
 )
 
 #: What print start's frequency byte carries when the laser takes none — LDS' default.

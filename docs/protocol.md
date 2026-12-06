@@ -386,7 +386,10 @@ Verified by executing LDS' own `image_bg.wasm` (`image_to_dither_stream`) agains
 * `inverse` swaps burn/skip.
 
 Whether the device accepts the compressed form depends on the firmware: `supportDitheringRange` in
-`pc_device_config_v16.json` lists `315~349 359~369 374~399` for LP2.
+`pc_device_config_v16.json` lists `315~349 359~369 374~399` for LP2. LDS decides with
+`getVersionKey(version, supportDitheringRange, true)`, which answers *compress* when the range is empty —
+so it sends an LP5, whose entry has no range, packed rasters. **An LP5 must get them packed**: its unpacked
+runner is broken (§7, "LP5 rasters go packed").
 
 The exact dither *kernel* inside the WASM is not bit-identical to a textbook Floyd-Steinberg: on a horizontal
 grey ramp roughly 30 % of the pixels differ, the WASM output being shifted by about one pixel. Only the
@@ -552,6 +555,26 @@ A rectangle preview (`0x02` state 2) is accepted without a reply and starts imme
 switches to 2 and `w_state` to 2. `0x02` state 3 stops it, but the device needs roughly a second to settle —
 polling the status right away still reports the preview. LDS sleeps one second after every stop for this
 reason. After the preview ends, `w_state` reads 255.
+
+### LP5 rasters go packed
+
+The LP5 runs `0x10` and `0x60` rasters with different routines (firmware 8.0.9). Both scan the rows
+back and forth, visiting every pixel, white ones included:
+
+* **`0x10` (one byte per pixel) is broken on every other row.** Left to right it fires each dot at
+  `255 − pixel`; right to left it fires every dot at the level of the row's **last** pixel (`0x080283cc`,
+  the reverse loop reads index `width − 1` throughout). So a row ending in black burns as a line straight
+  across the image, and a row ending in white burns nothing. Print start's power is not used at all.
+* **`0x60` (one bit per pixel) is right.** Right to left it reads the bytes backwards and the bits from the
+  low end, skips the padding bits, and fires each dot with print start's power for depth × 20 µs.
+
+Measured on an LP5, 5 mm black squares at 1K, depth 20, blue: unpacked with a white last column, it burned
+left to right only, with an idle sweep back between rows (2.55 s); unpacked with a black last column, both
+ways (3.60 s, darker); packed, both ways (3.61 s), and power 50 burned darker than power 3. The stray lines
+first seen through text, on the rows whose right edge burned, were this bug. LDS never meets it for images,
+since it sends an LP5 `0x60`; its 2.5D mode does send `0x10`, for the grey levels.
+
+The driver sends LP5 rasters packed (`Model.packed_rasters`); the LP2 keeps `0x10`, which it burns fine.
 
 ## 8. Open questions
 

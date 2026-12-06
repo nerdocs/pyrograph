@@ -20,6 +20,13 @@ class Raster:
     packed: bool
 
 
+def packed(raster: Raster) -> Raster:
+    """The same raster at one bit per pixel (``0x60``); a raster that is already packed comes back as it is."""
+    if raster.packed:
+        return raster
+    return Raster(raster.width, raster.height, pack_bits(list(raster.payload), raster.width, raster.height), packed=True)
+
+
 def adjust_levels(pixels: list[int], brightness: float = 0.0, contrast: float = 0.0) -> list[int]:
     """Shift brightness and stretch contrast before dithering. Both range from -100 to 100, 0 = unchanged.
 

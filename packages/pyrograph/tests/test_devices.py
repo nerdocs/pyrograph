@@ -220,3 +220,18 @@ def test_the_lp5_profile_offers_both_lasers_and_named_resolutions():
     assert LP5.laser(450).frequency_khz is None
     assert [name for name, _dpi in LP5.dpi_presets] == ["1K", "2K", "4K", "8K"]
     assert LP2.lasers == (), "nothing to choose on a one-laser machine"
+
+
+def test_an_lp5_gets_its_rasters_packed_and_an_lp2_does_not(png_bytes, job):
+    """The LP5's unpacked (0x10) runner burns every right-to-left row wrongly; LDS sends it 0x60."""
+    lp5 = LaserPeckerDevice(LaserPecker(_reporting_version(800)))
+    lp5_job = _lp5_job(png_bytes)
+    lp5.run(lp5_job)
+    upload = lp5.driver.transport.uploads[-1]
+    stride = (lp5_job.raster.width + 7) // 8
+    assert upload[0] == 0x60 and len(upload) == 64 + stride * lp5_job.raster.height
+
+    lp2 = LaserPeckerDevice.mock()
+    lp2.run(job)
+    upload = lp2.driver.transport.uploads[-1]
+    assert upload[0] == 0x10 and len(upload) == 64 + job.raster.width * job.raster.height

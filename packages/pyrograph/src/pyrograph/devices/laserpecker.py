@@ -6,7 +6,10 @@ the work-mode numbers. Above this module a laser is a laser.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from laserpecker import models
+from laserpecker.imaging import packed
 from laserpecker.device import LaserPecker
 from laserpecker.protocol import (
     ProtocolError,
@@ -123,6 +126,9 @@ class LaserPeckerDevice:
                 f"use one of {', '.join(str(d) for d in self.profile.dpi_steps)}"
             )
         ltype, frequency = self._laser_settings(job.params.laser_nm, job.params.frequency_khz)
+        if self.model.packed_rasters:
+            # An LP5 burns unpacked rasters wrongly on every other row; packed ones it burns right.
+            job = replace(job, raster=packed(job.raster))
         file_id = self.driver.upload_raster(
             job.raster, job.x_mm, job.y_mm, job.dpi, px, name, progress
         )
