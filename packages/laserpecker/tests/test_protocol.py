@@ -66,6 +66,14 @@ def test_packed_header_uses_compressed_tag():
     assert p.raster_header(1, 8, 8, 0, 0, 4, 254, packed=True)[0] == p.DataTag.RASTER_PACKED
 
 
+def test_a_long_name_is_cut_at_a_character_boundary():
+    name = "x" * 28 + "ü"  # the "ü" is two bytes and only one fits
+    for header in (p.raster_header(1, 8, 8, 0, 0, 4, 254, name=name), p.gcode_header(1, 8, 8, 0, 0, 254, 3, name=name)):
+        field = header[34:63].rstrip(b"\0")
+        assert field == b"x" * 28
+        field.decode("utf-8")
+
+
 def test_bit_packing_matches_wasm_output():
     # LDS' image_to_dither_stream with compress=1 on a 16x8 image with a single black pixel
     # at (0,0) returns 7f ff ff … — MSB first, 0 = burn.

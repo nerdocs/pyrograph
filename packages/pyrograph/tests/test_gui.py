@@ -1549,6 +1549,26 @@ def test_each_laser_is_shifted_by_its_own_offset(app):
     assert "G0 X60.200 Y79.900" in ir  # shifted the other way, to cancel the offset
 
 
+def test_a_job_its_laser_offset_pushes_off_the_bed_is_refused_before_anything_burns(app):
+    from pyrograph.devices import LaserPeckerDevice
+    from pyrograph.gui.device import DeviceWorker
+
+    worker = DeviceWorker()
+    worker.device = LaserPeckerDevice.mock(sw_version=800)
+    worker.set_laser_offsets({1064: (0.5, 0.0)})  # IR lands 0.5 mm right: its jobs move 0.5 mm left
+    failures: list[str] = []
+    worker.failed.connect(failures.append)
+    document = Document(
+        layers=[
+            Layer(name="blue", params=LaserParams(laser_nm=450), objects=[PathObject(path=Path.rect(60, 80, 5, 5))]),
+            Layer(name="ir", params=LaserParams(laser_nm=1064), objects=[PathObject(path=Path.rect(0, 80, 5, 5))]),
+        ],
+    )
+    worker.engrave(document, "test")
+    assert failures and failures[0].startswith("Not engraving: layer 'ir', shifted by its laser's alignment")
+    assert worker.device.driver.transport.uploads == [], "the blue layer must not burn either"
+
+
 def test_the_alignment_is_kept_per_machine(app):
     from pyrograph.devices import LP2, LP5
     from pyrograph.gui import settings as gui_settings
@@ -1912,6 +1932,39 @@ def test_only_a_usb_connection_gets_a_watchdog(app):
     worker = DeviceWorker()
     worker._arm_watchdog(LaserPeckerDevice.mock(sw_version=800))
     assert worker._watchdog is None, "the demo device has no port to reopen"
+
+
+class _FailingDevice:
+    def stop_frame(self):
+        raise OSError("link gone")
+
+
+class _Watchdog:
+    disarmed = False
+
+    def disarm(self):
+        self.disarmed = True
+
+
+def test_a_failed_close_disarms_the_watchdog_when_nothing_runs(app):
+    """It would otherwise stop a job another program starts on the port later."""
+    from pyrograph.gui.device import DeviceWorker
+
+    worker = DeviceWorker()
+    worker.device, worker._watchdog = _FailingDevice(), (watchdog := _Watchdog())
+    worker.close_device()
+    assert watchdog.disarmed
+
+
+def test_a_failed_close_keeps_the_watchdog_while_framing(app):
+    """The stop may not have got through: the watchdog sends one when the program exits."""
+    from pyrograph.gui.device import DeviceWorker
+
+    worker = DeviceWorker()
+    worker.device, worker._watchdog = _FailingDevice(), (watchdog := _Watchdog())
+    worker._framing = True
+    worker.close_device()
+    assert not watchdog.disarmed
 
 
 def test_quitting_during_a_job_asks_first(window, monkeypatch):
