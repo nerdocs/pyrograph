@@ -139,10 +139,10 @@ class DeviceWorker(QObject):
     """Result of a Bluetooth scan: ``(address, name)`` pairs, possibly empty."""
 
     free_mode_found = Signal()
+    """The engraver just connected is in free mode, which PyroGraph does not support."""
 
     identified = Signal(str)
     """Which unit just connected (:attr:`LaserDevice.identity`), for the settings kept per machine."""
-    """The engraver just connected is in free mode, which PyroGraph does not support."""
 
     def __init__(self) -> None:
         super().__init__()
