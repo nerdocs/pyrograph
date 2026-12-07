@@ -291,10 +291,11 @@ class DeviceWorker(QObject):
                 # what broke it, once for the tidying up — tells the user nothing new.
                 stopped = False
             self.device = None
-        if stopped:
+        if stopped or not (self._busy or self._framing):
             self._disarm_watchdog()
-        # Otherwise the watchdog stays armed: if the stop didn't get through, it sends one as the program
-        # exits.
+        # Otherwise the watchdog stays armed: a job or frame may still be running, and if the stop didn't
+        # get through, it sends one as the program exits. With nothing running it stands down, so it can't
+        # stop a job another program starts on the port later.
         self._set_framing(False)
         self.closed.emit()
 
