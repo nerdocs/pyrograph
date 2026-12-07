@@ -11,7 +11,8 @@
   it; a selection can be dragged from anywhere inside its box. Filled areas are drawn see-through.
 - Properties panel: the selection's position and size typed in millimetres (scaled about its top-left
   corner, proportions optional), its layer, fill and outline width. For a text: content, font, bold/italic
-  (real font files only, no synthetic bold) and letter spacing (`TextObject.letter_spacing_mm`).
+  (the family's real bold and italic files; the Weight slider below covers synthetic weights) and letter
+  spacing (`TextObject.letter_spacing_mm`).
 - Number fields in the layer and properties panels apply themselves half a second after the last change:
   the arrow buttons work without Enter, and a burst of clicks is one undo step.
 - "Lock proportions" (properties panel, on by default) also governs the canvas scale handles, edge handles
