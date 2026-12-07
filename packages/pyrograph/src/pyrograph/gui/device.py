@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..devices import DeviceProfile, DeviceState, DeviceStatus, GalvoAdapter, LaserDevice, LaserPeckerDevice
-from ..document import Document
+from ..document import Document, Rect
 from ..job import build_raster_job, build_vector_job
 from .discovery import PortWatcher
 
@@ -357,7 +357,7 @@ class DeviceWorker(QObject):
         """
         if self.device is None or self._busy:
             return
-        off_bed = self.device.profile.outside(document.bounds())
+        off_bed = self.device.profile.outside(document.bounds()) or self._off_bed_when_aligned(document)
         if off_bed:
             self.failed.emit(f"Not engraving: {off_bed}")
             return
@@ -402,6 +402,24 @@ class DeviceWorker(QObject):
             self._busy = False
             self.busy.emit(False)
             self.progress.emit("", 0)
+
+    def _off_bed_when_aligned(self, document: Document) -> str:
+        """Why a layer would leave the bed once shifted by its laser's alignment offset, or empty if none does.
+
+        Checked before the first layer burns, so a later layer can't fail halfway through the job. Without
+        it, a shift past the bed's left or top edge would be clamped to 0 by the driver and burn misplaced.
+        """
+        for layer in document.layers:
+            dx, dy = self.laser_offsets.get(layer.params.laser_nm, (0.0, 0.0))
+            if not layer.visible or not layer.objects or not (dx or dy):
+                continue
+            box = layer.objects[0].bounds()
+            for obj in layer.objects[1:]:
+                box = box.union(obj.bounds())
+            problem = self.device.profile.outside(Rect(box.x - dx, box.y - dy, box.width, box.height))
+            if problem:
+                return f"layer {layer.name!r}, shifted by its laser's alignment ({dx:g}, {dy:g} mm): {problem}"
+        return ""
 
     def _build_job(self, document: Document, index: int):
         """A raster or a set of outlines, depending on the layer and what the attached machine runs."""
