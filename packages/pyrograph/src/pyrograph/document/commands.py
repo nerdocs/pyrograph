@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 from .document import Document
 from .geometry import Transform
-from .layer import LaserParams
+from .layer import LaserParams, Layer
 from .objects import DocumentObject
 
 
@@ -126,24 +126,22 @@ class RemoveObject(Command):
 class TransformObject(Command):
     """Move, scale, rotate or mirror an object by applying ``transform`` on top of its own.
 
-    The stroke width scales with the geometry. Without that, enlarging a motif turns a solid outline into a
-    hairline — the geometry grows, the ink does not.
+    The stroke width stays as it is. It is how wide the laser burns the line, a setting rather than part
+    of the shape, so resizing a shape does not change it. Design Space does the same (fabric's
+    ``strokeUniform``). Changing it is :class:`SetObjectFields`' job.
     """
 
     object_id: str
     transform: Transform
-    _previous: tuple[Transform, float | None] | None = field(default=None, init=False)
+    _previous: Transform | None = field(default=None, init=False)
 
     def do(self, document: Document) -> None:
         obj = document.object(self.object_id)
-        self._previous = (obj.transform, obj.stroke_width_mm)
+        self._previous = obj.transform
         obj.transform = obj.transform.then(self.transform)
-        if obj.stroke_width_mm is not None:
-            obj.stroke_width_mm *= self.transform.scale_factor
 
     def undo(self, document: Document) -> None:
-        obj = document.object(self.object_id)
-        obj.transform, obj.stroke_width_mm = self._previous
+        document.object(self.object_id).transform = self._previous
 
 
 @dataclass
@@ -222,3 +220,104 @@ class SetLayerParams(Command):
     def undo(self, document: Document) -> None:
         document.layers[self.layer_index].params = self._previous
 
+
+@dataclass
+class AddLayer(Command):
+    """Insert a layer, at the end of the stack unless ``index`` says otherwise.
+
+    The end is the last layer to burn: engraving runs the layers in order, first to last.
+    """
+
+    layer: Layer
+    index: int | None = None
+
+    def do(self, document: Document) -> None:
+        if self.index is None:
+            self.index = len(document.layers)
+        document.layers.insert(self.index, self.layer)
+
+    def undo(self, document: Document) -> None:
+        document.layers.pop(self.index)
+
+
+@dataclass
+class RemoveLayer(Command):
+    """Delete a layer together with its objects.
+
+    The last layer cannot go: every new object is put into a layer, and a document without one would
+    have nowhere to put it.
+    """
+
+    layer_index: int
+    _layer: Layer | None = field(default=None, init=False)
+
+    def do(self, document: Document) -> None:
+        if len(document.layers) <= 1:
+            raise ValueError("a document keeps at least one layer")
+        self._layer = document.layers.pop(self.layer_index)
+
+    def undo(self, document: Document) -> None:
+        document.layers.insert(self.layer_index, self._layer)
+
+
+@dataclass
+class MoveLayer(Command):
+    """Move a layer to another place in the stack, which changes when it burns and what it is drawn over."""
+
+    from_index: int
+    to_index: int
+
+    def do(self, document: Document) -> None:
+        document.layers.insert(self.to_index, document.layers.pop(self.from_index))
+
+    def undo(self, document: Document) -> None:
+        document.layers.insert(self.from_index, document.layers.pop(self.to_index))
+
+
+def _swap_fields(target, fields: dict) -> dict:
+    """Set the given attributes on ``target`` and return what they were. Unknown names are an error:
+    a misspelt field would otherwise become a new attribute that nothing ever reads."""
+    previous = {}
+    for name, value in fields.items():
+        if not hasattr(target, name):
+            raise AttributeError(f"{type(target).__name__} has no field {name!r}")
+        previous[name] = getattr(target, name)
+        setattr(target, name, value)
+    return previous
+
+
+@dataclass
+class SetLayerFields(Command):
+    """Change a layer's name or colour. Its parameters have :class:`SetLayerParams`, its visibility
+    :class:`SetLayerVisible`."""
+
+    layer_index: int
+    fields: dict
+    _previous: dict = field(default_factory=dict, init=False)
+
+    def do(self, document: Document) -> None:
+        self._previous = _swap_fields(document.layers[self.layer_index], self.fields)
+
+    def undo(self, document: Document) -> None:
+        _swap_fields(document.layers[self.layer_index], self._previous)
+
+
+@dataclass
+class SetObjectFields(Command):
+    """Change an object's own settings: fill, stroke width, or a text's content, font and spacing.
+
+    Placement is not among them. Moving and resizing go through :class:`TransformObject`, which also
+    keeps the stroke width in step with the size.
+    """
+
+    object_id: str
+    fields: dict
+    _previous: dict = field(default_factory=dict, init=False)
+
+    def do(self, document: Document) -> None:
+        if "transform" in self.fields:
+            raise ValueError("placement changes go through TransformObject")
+        self._previous = _swap_fields(document.object(self.object_id), self.fields)
+
+    def undo(self, document: Document) -> None:
+        _swap_fields(document.object(self.object_id), self._previous)

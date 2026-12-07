@@ -61,12 +61,34 @@ class LaserParams:
     hatch_angle: float = 0.0
     """Which way those lines run, in degrees. Zero is horizontal."""
 
+    force_raster: bool = False
+    """Burn this layer as a bitmap even on a machine that can follow vectors.
+
+    A layer is a vector job where the machine can run one: its outlines are traced and its filled shapes
+    hatched (:mod:`pyrograph.hatch`). A layer holding an image is a raster job anyway, since a bitmap has
+    no outline to follow; this switch makes one of shapes and text a raster job too, darkening pixels the
+    way the vendor software fills an area.
+    """
+
+
+LAYER_COLOURS = ("#101010", "#e03131", "#2f9e44", "#f08c00", "#9c36b5", "#0c8599", "#c2255c", "#5c940d")
+"""What new layers are drawn in, in order. The first is the ink every layer was drawn in before layers had
+a colour, so an old document looks the same. Blue is left out: the canvas marks the selection in blue."""
+
 
 @dataclass
 class Layer:
-    """A named group of objects sharing one set of laser parameters."""
+    """A named group of objects sharing one set of laser parameters.
+
+    The document's layers are also the job: engraving runs every visible layer in order, first to last,
+    each as its own run on the machine.
+    """
 
     name: str = "Layer"
     params: LaserParams = field(default_factory=LaserParams)
     visible: bool = True
     objects: list[DocumentObject] = field(default_factory=list)
+
+    colour: str = LAYER_COLOURS[0]
+    """How the layer's objects are drawn on the canvas, as ``#rrggbb``. Only for telling layers apart on
+    screen: it says nothing about how they burn, and the SVG in a ``.pyg`` stays black."""

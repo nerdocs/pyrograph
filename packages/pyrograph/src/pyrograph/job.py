@@ -14,7 +14,7 @@ The LP2 still cannot take vectors — its line/fill command (`0x40`) is undecode
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from laserpecker.imaging import Raster, dither, pack_bits
 
@@ -43,6 +43,10 @@ class RasterJob:
     def y_px(self) -> int:
         return max(0, int(self.y_mm * self.dpi / MM_PER_INCH))
 
+    def shifted(self, dx: float, dy: float) -> "RasterJob":
+        """The same job placed ``dx``, ``dy`` mm further on — to cancel a laser's offset."""
+        return replace(self, x_mm=self.x_mm + dx, y_mm=self.y_mm + dy)
+
 
 @dataclass
 class VectorJob:
@@ -58,6 +62,14 @@ class VectorJob:
 
     skipped: list[str] = field(default_factory=list)
     """What could not be expressed as an outline, by object name. See :func:`build_vector_job`."""
+
+    def shifted(self, dx: float, dy: float) -> "VectorJob":
+        """The same job placed ``dx``, ``dy`` mm further on — to cancel a laser's offset."""
+        return replace(
+            self,
+            polylines=[[Point(p.x + dx, p.y + dy) for p in line] for line in self.polylines],
+            bounds=Rect(self.bounds.x + dx, self.bounds.y + dy, self.bounds.width, self.bounds.height),
+        )
 
 
 def _stroke_width_mm(obj, layer) -> float:
@@ -186,6 +198,48 @@ def build_raster_job(
     )
 
 
+def wants_raster(layer) -> bool:
+    """Whether a layer has to be burnt as a bitmap where the machine offers both: it holds an image, which
+    has no outline to follow, or it has been switched to raster (:attr:`LaserParams.force_raster`)."""
+    return layer.params.force_raster or any(isinstance(obj, ImageObject) for obj in layer.objects)
+
+
+def _distance2(a: Point, b: Point) -> float:
+    return (a.x - b.x) ** 2 + (a.y - b.y) ** 2
+
+
+def _reversed(group: list[list[Point]]) -> list[list[Point]]:
+    return [list(reversed(line)) for line in reversed(group)]
+
+
+def order_groups(groups: list[list[list[Point]]], start: Point = Point(0.0, 0.0)) -> list[list[Point]]:
+    """Put groups of polylines in an order that keeps the laser-off jumps short, and flatten them.
+
+    Greedy nearest neighbour: from where the spot is, take the group whose start or end is closest, run
+    it forwards or backwards accordingly, and go on from its end. A group stays together and in its own
+    order, because a hatch is already a back-and-forth sweep that only needs entering from the near side.
+    The vendor software orders its paths too; without it the head criss-crosses the bed between shapes.
+    """
+    remaining = [group for group in groups if group and group[0]]
+    ordered: list[list[Point]] = []
+    here = start
+    while remaining:
+        best, flip, best_d = 0, False, float("inf")
+        for index, group in enumerate(remaining):
+            d_start = _distance2(here, group[0][0])
+            d_end = _distance2(here, group[-1][-1])
+            if d_start < best_d:
+                best, flip, best_d = index, False, d_start
+            if d_end < best_d:
+                best, flip, best_d = index, True, d_end
+        group = remaining.pop(best)
+        if flip:
+            group = _reversed(group)
+        ordered.extend(group)
+        here = group[-1][-1]
+    return ordered
+
+
 def build_vector_job(document: Document, layer_index: int, steps: int = 16) -> VectorJob | None:
     """Flatten one layer to outlines. Returns ``None`` if the layer holds nothing a vector device can run.
 
@@ -197,7 +251,7 @@ def build_vector_job(document: Document, layer_index: int, steps: int = 16) -> V
     to follow. It is named in :attr:`VectorJob.skipped` rather than dropped in silence.
     """
     layer = document.layers[layer_index]
-    polylines: list[list[Point]] = []
+    groups: list[list[list[Point]]] = []
     skipped: list[str] = []
     box = None
     for obj in layer.objects:
@@ -214,13 +268,14 @@ def build_vector_job(document: Document, layer_index: int, steps: int = 16) -> V
             # nothing at all, but it is not what the document says, so it is reported.
             skipped.append(f"{label} (fill, outline only — hatch spacing is zero)")
         if filled:
-            polylines.extend(hatch(lines, layer.params.hatch_mm, layer.params.hatch_angle))
+            groups.append(hatch(lines, layer.params.hatch_mm, layer.params.hatch_angle))
         if not filled or _stroke_width_mm(obj, layer) > 0:
             # A hatched shape without a stroke of its own is not outlined, the same rule the rasteriser
             # follows — otherwise every QR module grows by a line width.
-            polylines.extend(lines)
+            groups.extend([line] for line in lines)
         box = obj.bounds() if box is None else box.union(obj.bounds())
 
+    polylines = order_groups(groups)
     if not polylines or box is None:
         return None
     return VectorJob(polylines=polylines, bounds=box, params=layer.params, skipped=skipped)

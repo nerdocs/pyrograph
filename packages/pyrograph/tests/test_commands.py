@@ -74,14 +74,14 @@ def test_remove_puts_the_object_back_where_it_was(sample_objects):
     assert document.layers[0].objects[0].id == "opath"
 
 
-def test_transform_scales_the_stroke_with_the_geometry(sample_objects):
+def test_transform_scales_the_geometry_but_not_the_stroke(sample_objects):
     document = Document(layers=[Layer(objects=list(sample_objects))])
     document.object("opath").stroke_width_mm = 0.4
     stack = UndoStack(document)
 
     stack.execute(TransformObject("opath", Transform.scale(2.0)))
     assert document.object("opath").bounds().width == 20.0
-    assert document.object("opath").stroke_width_mm == 0.8
+    assert document.object("opath").stroke_width_mm == 0.4  # the burn width is a setting, not geometry
 
     stack.undo()
     assert document.object("opath").bounds().width == 10.0
@@ -117,3 +117,54 @@ def test_a_clone_is_a_copy_under_a_new_id(sample_objects):
     clone.path.segments.clear()
     assert original.path.segments  # deep, not shared
 
+
+def test_layers_can_be_added_removed_moved_and_renamed_and_all_undone(tmp_path, sample_objects):
+    from pyrograph.document import AddLayer, MoveLayer, RemoveLayer, SetLayerFields
+
+    document = Document(layers=[Layer(name="a", objects=list(sample_objects)), Layer(name="b")])
+    before = _serialised(document, tmp_path, "before.pyg")
+    stack = UndoStack(document)
+
+    stack.execute(AddLayer(Layer(name="c"), index=1))
+    assert [layer.name for layer in document.layers] == ["a", "c", "b"]
+    stack.execute(MoveLayer(0, 2))
+    assert [layer.name for layer in document.layers] == ["c", "b", "a"]
+    stack.execute(SetLayerFields(2, {"name": "renamed", "colour": "#e03131"}))
+    assert document.layers[2].name == "renamed"
+    stack.execute(RemoveLayer(2))
+    assert [layer.name for layer in document.layers] == ["c", "b"]
+
+    for _ in range(4):
+        stack.undo()
+    assert _serialised(document, tmp_path, "after.pyg") == before
+
+
+def test_the_last_layer_cannot_be_removed():
+    import pytest
+
+    from pyrograph.document import RemoveLayer
+
+    document = Document()
+    with pytest.raises(ValueError):
+        UndoStack(document).execute(RemoveLayer(0))
+    assert len(document.layers) == 1
+
+
+def test_object_fields_change_and_undo_but_placement_is_refused(sample_objects):
+    import pytest
+
+    from pyrograph.document import SetObjectFields
+
+    document = Document(layers=[Layer(objects=list(sample_objects))])
+    stack = UndoStack(document)
+    stack.execute(SetObjectFields("opath", {"fill": True, "stroke_width_mm": 0.3}))
+    assert document.object("opath").fill is True
+    assert document.object("opath").stroke_width_mm == 0.3
+    stack.undo()
+    assert document.object("opath").fill is False
+    assert document.object("opath").stroke_width_mm is None
+
+    with pytest.raises(AttributeError):
+        stack.execute(SetObjectFields("opath", {"filled": True}))  # a typo must not become a new field
+    with pytest.raises(ValueError):
+        stack.execute(SetObjectFields("opath", {"transform": Transform.translate(1, 0)}))

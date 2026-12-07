@@ -27,6 +27,31 @@ def packed(raster: Raster) -> Raster:
     return Raster(raster.width, raster.height, pack_bits(list(raster.payload), raster.width, raster.height), packed=True)
 
 
+#: Dots whose output (``255 − pixel``) is this or less are skipped by an LP5 (``0x080284d2`` in 8.0.9).
+SKIPPED_DOT_OUTPUT = 15
+
+
+def dot_output(power: int) -> int:
+    """The output level (0–255) a burnt dot gets for ``power`` percent; never so low that it is skipped."""
+    return max(SKIPPED_DOT_OUTPUT + 1, min(255, round(power * 255 / 100)))
+
+
+def with_dot_power(raster: Raster, power: int) -> Raster:
+    """The raster with every burnt pixel written as the grey that fires at ``power`` percent.
+
+    On an unpacked (``0x10``) raster an LP5 ignores print start's power and fires each dot at
+    ``255 − pixel`` (firmware 8.0.9; on the machine, a grey ramp stepped lighter patch by patch with both
+    lasers). Not used for ordinary images, which go to an LP5 packed and take print start's power
+    (``Model.packed_rasters``); kept for a grey-level mode like LDS' 2.5D. Blank pixels stay 255. Only for an
+    unpacked raster: a packed one has one bit per pixel and no room for a level.
+    """
+    if raster.packed:
+        raise ValueError("a packed raster has no grey levels to carry a power")
+    burnt = 255 - dot_output(power)
+    payload = bytes(burnt if pixel < 255 else 255 for pixel in raster.payload)
+    return Raster(raster.width, raster.height, payload, packed=False)
+
+
 def adjust_levels(pixels: list[int], brightness: float = 0.0, contrast: float = 0.0) -> list[int]:
     """Shift brightness and stretch contrast before dithering. Both range from -100 to 100, 0 = unchanged.
 

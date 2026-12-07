@@ -37,10 +37,13 @@ from ..document import (
     save_pyg,
 )
 from ..devices import DeviceProfile
+from ..document.boolean import LABELS as COMBINE_LABELS
+from ..document.boolean import CombineError, Operation, combine, converts_text
 from . import arrange, dialogs, icons, settings
 from .canvas import CanvasView
 from .device import DevicePanel
 from .layers import LayerPanel
+from .properties import PropertiesPanel
 from .rulers import CanvasArea
 from .tools import build_tools
 
@@ -48,6 +51,9 @@ PASTE_OFFSET_MM = 2.0
 """How far a pasted copy sits from its original, so it is visible instead of hiding underneath."""
 
 GRID_STEPS = (1.0, 2.0, 5.0, 10.0, 20.0)
+
+NOTICE_MS = 15000
+"""How long a device notice stays in the status bar — long enough to read while the frame runs."""
 
 
 class MainWindow(QMainWindow):
@@ -58,8 +64,10 @@ class MainWindow(QMainWindow):
         self.canvas = CanvasView()
         self.layers = LayerPanel()
         self.device = DevicePanel()
+        self.properties = PropertiesPanel()
         self.setCentralWidget(CanvasArea(self.canvas))
         self._dock("Layers", self.layers, Qt.DockWidgetArea.LeftDockWidgetArea)
+        self._dock("Properties", self.properties, Qt.DockWidgetArea.RightDockWidgetArea)
         self._dock("Device", self.device, Qt.DockWidgetArea.RightDockWidgetArea)
 
         self._clipboard: list = []
@@ -70,9 +78,14 @@ class MainWindow(QMainWindow):
 
         self.layers.changed.connect(self._changed)
         self.layers.current_changed.connect(self._layer_selected)
+        self.layers.objects_selected.connect(self.canvas.set_selection)
         self.device.ready_changed.connect(self._device_ready)
         self.device.machine_opened.connect(self._machine_opened)
+        self.device.notice.connect(lambda text: self.statusBar().showMessage(text, NOTICE_MS))
         self.canvas.edit_requested.connect(self.apply)
+        self.properties.edit_requested.connect(self.apply)
+        self.properties.lock_proportions.toggled.connect(lambda on: setattr(self.canvas, "lock_proportions", on))
+        self.canvas.lock_proportions = self.properties.lock_proportions.isChecked()
         self.canvas.selection_changed.connect(self._selection_changed)
         self.canvas.cursor_moved.connect(self._show_position)
         self.canvas.place_requested.connect(self._place)
@@ -130,6 +143,28 @@ class MainWindow(QMainWindow):
             self.act_delete,
         ]
 
+        # Inkscape's keys for its Path menu, which is where these four come from.
+        keys_for = {
+            Operation.UNION: "Ctrl++",
+            Operation.SUBTRACT: "Ctrl+-",
+            Operation.INTERSECT: "Ctrl+*",
+            Operation.EXCLUDE: "Ctrl+^",
+        }
+        tips = {
+            Operation.UNION: "Merge the selected shapes into one",
+            Operation.SUBTRACT: "Cut everything above the bottom shape out of it (knockout text)",
+            Operation.INTERSECT: "Keep only where all the selected shapes overlap",
+            Operation.EXCLUDE: "Keep where an odd number of the selected shapes overlap",
+        }
+        self.combine_actions: dict[Operation, QAction] = {}
+        for operation in Operation:
+            action = self._action(
+                f"&{COMBINE_LABELS[operation]}", lambda _=False, o=operation: self._combine(o), keys_for[operation]
+            )
+            action.setStatusTip(tips[operation])
+            action.setToolTip(tips[operation])
+            self.combine_actions[operation] = action
+
     def _build_menus(self) -> None:
         file_menu = self.menuBar().addMenu("&File")
         file_menu.addActions([self.act_new, self.act_open, self.act_import])
@@ -164,6 +199,8 @@ class MainWindow(QMainWindow):
         modify.addAction(self._action("Mirror &vertically", lambda: self._mirror(False)))
         modify.addAction(self._action("Rotate 90° &clockwise", lambda: self._rotate(90)))
         modify.addAction(self._action("Rotate 90° &anticlockwise", lambda: self._rotate(-90)))
+        modify.addSeparator()
+        modify.addActions(list(self.combine_actions.values()))
         modify.addSeparator()
         modify.addAction(self._action("Duplicate as a&rray…", self._array))
 
@@ -212,7 +249,9 @@ class MainWindow(QMainWindow):
         self._tool_actions: list[tuple[QAction, str]] = []
         for tool in build_tools():
             action = QAction(tool.label, self, checkable=True)
-            action.setToolTip(tool.label)
+            action.setToolTip(f"{tool.label} ({tool.shortcut})" if tool.shortcut else tool.label)
+            if tool.shortcut:
+                action.setShortcut(QKeySequence(tool.shortcut))
             action.triggered.connect(lambda _=False, t=tool: self.canvas.set_tool(t))
             action.setChecked(tool.name == self.canvas.tool.name)
             group.addAction(action)
@@ -252,6 +291,7 @@ class MainWindow(QMainWindow):
         self.path = path
         self.canvas.set_document(document)
         self.layers.set_document(document, self.undo_stack)
+        self.properties.set_document(document)
         self.device.set_document(document)
         self._refresh()
 
@@ -262,7 +302,7 @@ class MainWindow(QMainWindow):
         machine's whole coordinate space: an LP5 framed on a 100 mm bed traces 30 mm off. The document
         itself does not change; whatever no longer fits is marked on the canvas and refused by Engrave.
         """
-        self.canvas.set_bed(profile.area, profile.best_area)
+        self.canvas.set_bed(profile.area, profile.best_area, profile.safe_zone)
         settings.remember_bed(profile.area, profile.best_area)
         self.layers.set_machine(profile)
         problem = profile.outside(self.document.bounds())
@@ -300,9 +340,13 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ selection and clipboard
 
     def _selection_changed(self) -> None:
+        self.properties.show_selection(self.canvas.selection)
+        self.layers.show_selection(self.canvas.selection)
         selected = bool(self.canvas.selection)
         for action in self._selection_actions:
             action.setEnabled(selected)
+        for action in self.combine_actions.values():
+            action.setEnabled(len(self.canvas.selection) >= 2)
         bounds = self.canvas.selection_bounds()
         if bounds is None:
             self._size.setText("")
@@ -369,6 +413,34 @@ class MainWindow(QMainWindow):
 
     def _rotate(self, degrees: float) -> None:
         self.apply(arrange.rotate(self.document, self.canvas.selection, degrees))
+
+    def _combine(self, operation: Operation, confirm: bool = True) -> None:
+        """Replace the selection by its union, difference, intersection or exclusion (see
+        :mod:`pyrograph.document.boolean`), as one undo step."""
+        ids = list(self.canvas.selection)
+        if len(ids) < 2:
+            return
+        title = COMBINE_LABELS[operation]
+        if confirm and converts_text(self.document, ids):
+            answer = QMessageBox.question(
+                self,
+                title,
+                "The text in the selection becomes outlines and can no longer be edited as text. "
+                "Undo brings it back.",
+                QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
+            )
+            if answer is not QMessageBox.StandardButton.Ok:
+                return
+        try:
+            command, combined = combine(self.document, ids, operation)
+        except CombineError as error:
+            QMessageBox.information(self, title, str(error))
+            return
+        if not combined.path.segments:
+            QMessageBox.information(self, title, "Nothing would be left: the shapes do not overlap that way.")
+            return
+        self.apply(command)
+        self.canvas.set_selection([combined.id])
 
     def _array(self) -> None:
         bounds = self.canvas.selection_bounds()
@@ -481,6 +553,17 @@ class MainWindow(QMainWindow):
         return False
 
     def closeEvent(self, event) -> None:
+        if self.device.busy:
+            answer = QMessageBox.question(
+                self,
+                "Quit",
+                "A job is running on the engraver. Stop it and quit?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
         if not self._confirm_discard():
             event.ignore()
             return

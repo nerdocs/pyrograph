@@ -30,9 +30,11 @@ Qt Widgets (PySide6), started with `pyrograph-gui [file.pyg]`.
 | `gui/canvas.py` | The work area as a `QGraphicsScene`, the selection, snapping |
 | `gui/tools.py` | What a press and a drag mean — one class per mouse mode |
 | `gui/rulers.py` | Millimetre scales, and the widget that puts them around the canvas |
-| `gui/layers.py` | Layer stack and the laser parameters of the selected layer |
+| `gui/layers.py` | Layer stack with each layer's objects (add, delete, reorder, drag between layers, rename, colour) and the laser parameters of the selected layer |
+| `gui/properties.py` | Exact position, size, layer, fill and outline of the selection; text content, font and spacing |
 | `gui/device.py` | Connecting, framing, engraving — on a worker thread |
 | `gui/arrange.py` | Align, distribute, mirror, rotate, array — each returns a command |
+| `document/boolean.py` | Union, subtract, intersect, exclude of the selection (Skia); the window's Modify menu calls it |
 | `gui/dialogs.py` | Text, QR code, barcode, array |
 | `gui/icons.py` | The tool pictograms, drawn rather than shipped |
 | `gui/fonts.py` | Family name → font file, which Qt does not tell us |
@@ -53,17 +55,27 @@ about; on release, one `CommandGroup` describes the whole thing. Moving three ob
 
 ## Tools
 
-| Tool | What it does |
-| --- | --- |
-| Select | Click to select, Shift-click to add, drag to move, a handle to scale, the background to band-select |
-| Pan | Drag the view |
-| Line, Rectangle, Ellipse | Drag out the shape |
-| Polyline, Polygon | Click point after point; double-click or Enter finishes, Escape discards |
-| Text | Click, then choose the content, family and height |
-| QR code, Barcode | Click, then enter the content and size |
+| Tool | Key | What it does |
+| --- | --- | --- |
+| Select | V | Click to select, Shift-click to add, drag to move, a handle to scale, the background to band-select |
+| Pan | H | Drag the view |
+| Line, Rectangle, Ellipse | L, R, E | Drag out the shape |
+| Polyline, Polygon | P, G | Click point after point; double-click or Enter finishes, Escape discards |
+| Text | T | Click, then choose the content, family and height |
+| QR code, Barcode | Q, B | Click, then enter the content and size |
 
-Shift while dragging a corner handle keeps the proportions. Shift while dragging out a rubber band extends
-the selection instead of replacing it, the same as Shift-clicking does.
+The keys are V and H for select and pan, as in Illustrator, Figma and the editors that followed them, and
+the tool's initial for the rest (polyGon, since P is taken). They are plain letters, so they only act when
+no text field has the keyboard: typing "r" into the text box types an r.
+
+A middle-button drag pans the view in every tool and leaves the tool alone, so a half-drawn polyline keeps
+its points. The wheel zooms around the pointer, keeping the point under it in place; the canvas reaches a
+bed's size beyond the bed on every side so there is always room to scroll for that.
+
+With "Lock proportions" ticked in the properties panel (the default), the scale handles keep the
+selection's proportions, edge handles included; Shift while dragging a handle does the opposite for that
+drag. Shift while dragging out a rubber band extends the selection instead of replacing it, the same as
+Shift-clicking does.
 
 A locked object is filtered out of the selection in one place, `CanvasView.set_selection`, and the mouse
 looks straight through it. Nothing that cannot be selected can be moved, scaled, aligned or deleted either,
@@ -73,11 +85,12 @@ of them ends up forgotten.
 Adding a tool is a class in `gui/tools.py` and one line in `build_tools()` — the canvas has no branch per
 tool. A tool only receives millimetres and asks the canvas for a preview, a ghost outline or an edit.
 
-## Scaling scales the stroke
+## Scaling leaves the stroke alone
 
-A `TransformObject` multiplies the object's own `stroke_width_mm` by the transform's scale factor. Without
-that, enlarging a motif turns a solid outline into a hairline: the geometry grows, the ink does not.
-Objects that leave their width to the layer keep leaving it to the layer.
+Resizing a shape, with the handles or the properties panel, changes its geometry and nothing else. The
+stroke width is how wide the laser burns the outline, a setting like power, so it stays what it was set
+to. Design Space behaves the same way (fabric's `strokeUniform`). The drag preview redraws the path rather
+than stretching the item, so the line does not appear to thicken while the handle is held either.
 
 ## Snapping
 
@@ -108,10 +121,58 @@ a barcode — and on a workpiece that margin is simply unburnt material.
 
 ## Text needs a file, Qt has none
 
-`TextObject` converts text to outlines with fontTools and therefore needs a font *file*. Neither
+`TextObject` converts text to outlines with HarfBuzz and therefore needs a font *file*. Neither
 `QFontDatabase` nor `QRawFont` exposes a path, so `gui/fonts.py` scans the platform's font directories once
 and reads each file's family name. The scan is lazy and cached — about a second, and nothing at all until
 the text tool is used. Alias families ("Sans Serif") are resolved through Qt's own matching first.
+
+## Combining shapes
+
+Modify → Union, Subtract, Intersect, Exclude (Ctrl++, Ctrl+−, Ctrl+*, Ctrl+^, as in Inkscape's Path menu)
+replace two or more selected shapes with one, computed by Skia (`pyrograph.document.boolean`), curves kept.
+They decide what happens where shapes overlap, which otherwise is nothing: two filled squares that overlap
+are hatched separately on a vector layer and burn the overlap twice.
+
+Subtract cuts the bottom-most selected shape with everything above it, whatever order they were picked in,
+so knockout text is a filled plate with the text placed on top, both selected, Subtract. The result takes the
+bottom shape's place, layer, fill and outline, and the whole change is one undo step. Text becomes outlines
+(it asks first); bitmaps and open lines have no area and are refused with a message.
+
+## The layer list
+
+Each layer opens to list its objects, in the document's order: the first is the bottom of the stack, the
+same way the first layer is drawn under the others. So the list reads the way Subtract does: of the objects
+selected, the highest in the list is the one cut. Selection is shared with the canvas both ways.
+
+The panel's buttons act on the selected objects when there are any and on the current layer otherwise:
+▲ ▼ move objects one place within their layer, − deletes them, Rename names one. Dragging moves objects
+anywhere: above or below another object, onto a layer (to the top of its list), or into another layer
+entirely, which changes the settings they burn with. Dragging a layer row reorders the layers. Every move
+is a `MoveObject` or `MoveLayer` command; the tree never moves its own items, it is rebuilt from the
+document. Objects on a hidden layer, and locked ones, are listed greyed out and cannot be selected, as on
+the canvas.
+
+## Laser alignment
+
+A machine with two lasers frames with one of them (the LP5 frames in blue), and the other need not land in
+exactly the same place: on the LP5 measured here, the IR spot sits 0.22 mm left of the blue one, the same
+everywhere on the bed. The device panel's "Laser alignment" box takes that offset per laser, as a vernier
+test reads it (right and down positive), and the worker shifts each job on that laser by the opposite
+before sending it. Raster and vector jobs alike; the framing laser is the reference and is never shifted.
+
+The values belong to one unit's optics, so they are kept per machine in the settings file, keyed by the
+name the machine reports (`LP5-CE4B32`), or the model's name where it reports none. They are not part of
+the document. Tests never see the real settings: `conftest.py` points every test at a file of its own.
+
+## The safe zone
+
+An LP5 takes coordinates over its 120 × 160 mm best area, but in that rectangle's outer corners its beam
+can't reach the bed (a burnt outline faded out there), and its firmware only clamps to the rectangle. So
+where a profile has a `safe_zone`, the canvas draws it instead of the plain best-area rectangle: LDS'
+"optimal laser engraving area", straight along the middle 60 % of each side with curved corners
+(`devices.laserpecker.rounded_zone`). Framing a box whose corners leave it puts LDS' note in the status bar
+for a while and frames anyway, as LDS does; nothing refuses. Whether LDS' curves are tight enough is still
+to be tested on the machine.
 
 ## The device, off the GUI thread
 
@@ -135,6 +196,28 @@ idle for a moment, so the wait loop waits for the first *running* before an idle
 "finished" — otherwise the panel frees its buttons while the head is moving, and a two-layer document
 uploads its second layer on top of one that is still burning. A pause does not end the wait either: a
 paused machine has not finished, it is waiting. A device that never starts at all is given five seconds.
+
+**Nothing keeps burning after PyroGraph has gone.** A job runs on the engraver by itself once started, so
+quitting must stop it. Quitting during a job asks first ("stop it and quit?"), and closing the device sends
+the stop before the port is let go. A crash, a `kill -9` or a closed terminal runs none of that, so a USB
+connection also gets a watchdog (`laserpecker.watchdog`): a small process of its own session, holding a
+pipe to PyroGraph. A clean close tells it "bye"; if the pipe closes without that, PyroGraph died, and the
+watchdog opens the port and sends stop (harmless if nothing was running). If the stop on closing fails, the
+watchdog is left armed and sends one as PyroGraph exits. Bluetooth gets no watchdog: another process can't
+take over the link.
+
+**The pause button follows the machine.** A job can be paused without anyone pressing Pause here: an LP5
+holds a job it refuses to start (guard open, fan out) and never resumes it by itself. While a job runs, the
+toggle is set from the machine's state, as LDS does, so Resume is one press away and Stop clears it.
+
+**A block has to hold before it counts.** An LP5 reports a stale error 1 for a poll or two right after a
+frame or a job, with the guard shut. Read once, that would refuse a job at the start or stop one mid-burn
+for nothing, so the worker needs three replies in a row saying blocked, a few hundred milliseconds apart at
+the start. The machine itself refuses to start a job while error 1 holds, so the wait costs no safety.
+
+**No percentage where there isn't one.** On an LP5 vector job the status percentage is the firmware's place
+in the G-code file, 87–93 % within half a second, so the adapter reports none. The bar turns into a busy
+one and its label carries what is known: "engraving Logo, pass 2 of 3 — 1:15".
 
 **One question before unsaved work is discarded.** New, Open and Import all replace the whole document, so
 all three ask the same question closing does. Whether there is anything to ask about comes from the undo

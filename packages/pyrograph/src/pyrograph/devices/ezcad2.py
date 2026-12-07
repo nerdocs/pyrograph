@@ -42,6 +42,8 @@ class GalvoAdapter:
     ) -> None:
         self.driver = driver or GalvoDevice()
         self.profile = profile or profile_for(self.driver.lens)
+        self.identity = self.profile.name
+        """A board reports no name of its own, so settings follow the machine type."""
 
     @classmethod
     def mock(cls, **kwargs) -> "GalvoAdapter":

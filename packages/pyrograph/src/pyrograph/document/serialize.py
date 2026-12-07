@@ -27,7 +27,7 @@ from xml.etree import ElementTree as ET
 
 from .document import Document
 from .geometry import Path, Transform
-from .layer import LaserParams, Layer
+from .layer import LAYER_COLOURS, LaserParams, Layer
 from .objects import DocumentObject, ImageObject, PathObject, TextObject
 
 SVG_NS = "http://www.w3.org/2000/svg"
@@ -123,6 +123,12 @@ def _object_json(obj: DocumentObject) -> dict:
         entry["type"] = "image"
     elif isinstance(obj, TextObject):
         entry.update(type="text", text=obj.text, font=obj.font_path, size_mm=obj.size_mm)
+        if obj.letter_spacing_mm:
+            entry["letter_spacing_mm"] = obj.letter_spacing_mm
+        if obj.weight is not None:
+            entry["weight"] = obj.weight
+        if obj.slant_deg:
+            entry["slant_deg"] = obj.slant_deg
     elif isinstance(obj, PathObject):
         entry["type"] = "path"
     else:
@@ -138,6 +144,7 @@ def _build_json(document: Document) -> bytes:
             {
                 "name": layer.name,
                 "visible": layer.visible,
+                "colour": layer.colour,
                 "params": vars(layer.params),
                 "objects": [_object_json(obj) for obj in layer.objects],
             }
@@ -178,7 +185,13 @@ def _read_object(entry: dict, element: ET.Element, archive: zipfile.ZipFile) -> 
     if kind == "text":
         # The SVG holds the outline for other tools; the editable source comes from the JSON.
         return TextObject(
-            **common, text=entry["text"], font_path=entry["font"], size_mm=entry["size_mm"]
+            **common,
+            text=entry["text"],
+            font_path=entry["font"],
+            size_mm=entry["size_mm"],
+            letter_spacing_mm=entry.get("letter_spacing_mm", 0.0),
+            weight=entry.get("weight"),
+            slant_deg=entry.get("slant_deg", 0.0),
         )
     if kind == "path":
         return PathObject(**common, path=Path.from_svg_d(element.get("d", "")))
@@ -201,6 +214,7 @@ def load_pyg(path: str | os.PathLike) -> PygLoad:
             Layer(
                 name=layer["name"],
                 visible=layer["visible"],
+                colour=layer.get("colour", LAYER_COLOURS[0]),
                 params=_laser_params(layer["params"], layer["name"], ignored),
                 objects=[_read_object(entry, elements[entry["id"]], archive) for entry in layer["objects"]],
             )

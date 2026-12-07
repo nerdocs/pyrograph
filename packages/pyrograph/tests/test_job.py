@@ -4,6 +4,8 @@ The reference numbers come from the verified hardware run: 15 mm at 254 dpi is 1
 40 mm is 400 px.
 """
 
+import pytest
+
 from pyrograph.document import (
     Document,
     CubicTo,
@@ -237,3 +239,29 @@ def test_a_layer_with_nothing_vectorial_makes_no_job(png_bytes):
     )
 
     assert build_vector_job(document, 0) is None
+
+
+def test_vector_paths_are_ordered_to_keep_jumps_short():
+    from pyrograph.job import order_groups
+
+    def line(x1, y1, x2, y2):
+        return [[Point(x1, y1), Point(x2, y2)]]
+
+    far, near = line(50, 0, 60, 0), line(10, 0, 1, 0)  # "near" is drawn away from the origin's side
+    ordered = order_groups([far, near])
+    # The near one first, entered from its close end; then the far one.
+    assert ordered == [[Point(1, 0), Point(10, 0)], [Point(50, 0), Point(60, 0)]]
+
+
+def test_jobs_shift_whole(png_bytes):
+    from pyrograph.document import ImageObject
+
+    vector = build_vector_job(Document(layers=[Layer(objects=[PathObject(path=Path.rect(10, 20, 5, 5))])]), 0)
+    moved = vector.shifted(0.2, -0.1)
+    assert moved.bounds.x == pytest.approx(10.2) and moved.bounds.y == pytest.approx(19.9)
+    assert moved.polylines[0][0].x == pytest.approx(vector.polylines[0][0].x + 0.2)
+
+    raster = build_raster_job(
+        Document(layers=[Layer(objects=[ImageObject(data=png_bytes, width_mm=5.0, height_mm=5.0)])]), 0
+    )
+    assert raster.shifted(1.0, 2.0).x_mm == pytest.approx(raster.x_mm + 1.0)

@@ -15,9 +15,19 @@ document has, and it keeps the canvas free of any state that could drift away fr
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPainterPath, QPen, QPixmap, QTransform
-from PySide6.QtWidgets import QGraphicsItem, QGraphicsScene, QGraphicsView
+from PySide6.QtCore import QRect, QRectF, Qt, Signal
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPainterPathStroker,
+    QPen,
+    QPixmap,
+    QTransform,
+)
+from PySide6.QtWidgets import QGraphicsItem, QGraphicsPathItem, QGraphicsScene, QGraphicsView
 
 from ..document import (
     AddObject,
@@ -42,6 +52,13 @@ HANDLE_PX = 8
 
 SNAP_PX = 6
 """How close the pointer has to come to a snap candidate, in screen pixels."""
+
+HIT_PX = 4
+"""How close the pointer has to come to an unfilled shape's outline to pick it, in screen pixels."""
+
+FILL_ALPHA = 110
+"""How opaque a filled area is drawn, out of 255: enough to read as filled, little enough to show what is
+underneath, on this layer or another."""
 
 _BED = QColor("#ffffff")
 _BED_EDGE = QColor("#606060")
@@ -113,6 +130,7 @@ class CanvasView(QGraphicsView):
         self._items: dict[str, object] = {}
         self._bounds: dict[str, Rect] = {}
         self._locked: set[str] = set()
+        self._hollow: set[str] = set()
         self._overlay: list = []
         self._ghost = None
         self._band = None
@@ -122,12 +140,19 @@ class CanvasView(QGraphicsView):
         self.bed = Rect(0.0, 0.0, 100.0, 100.0)
         """The machine's whole coordinate space. Set with :meth:`set_bed`."""
         self._best_area: Rect | None = None
+        self._safe_zone: tuple = ()
+
+        self._pan_from = None
+        """Where a middle-button pan last was, in view pixels, while one is under way."""
 
         self.selection: list[str] = []
         self.target_layer = 0
         self.grid_mm = 10.0
         self.snap_to_grid = True
         self.snap_to_objects = True
+        self.lock_proportions = True
+        """Whether the scale handles keep the selection's proportions (Shift does the opposite while held).
+        Mirrors the properties panel's "Lock proportions", so a typed size and a dragged one agree."""
         self.tool: Tool = SelectTool()
         self.setCursor(self.tool.cursor)
 
@@ -140,12 +165,15 @@ class CanvasView(QGraphicsView):
         self.fit()
         self.selection_changed.emit()
 
-    def set_bed(self, bed: Rect, best_area: Rect | None = None) -> None:
+    def set_bed(self, bed: Rect, best_area: Rect | None = None, safe_zone: tuple = ()) -> None:
         """Draw the machine's bed, outlining where it does its best work (``best_area``) if it says.
 
+        Where the machine has a safe zone (:attr:`~pyrograph.devices.DeviceProfile.safe_zone`) that is drawn
+        instead of the plain rectangle, as LDS does: its corners are where the beam can't reach the bed.
         A property of the machine, not of the document, so it is not saved and not undone.
         """
         self.bed, self._best_area = bed, best_area
+        self._safe_zone = tuple(safe_zone)
         self.rebuild()
         self.fit()
 
@@ -154,7 +182,7 @@ class CanvasView(QGraphicsView):
         scene = self.scene()
         scene.clear()
         self._items, self._bounds, self._overlay, self._ghost, self._band = {}, {}, [], None, None
-        self._locked = set()
+        self._locked, self._hollow = set(), set()
         if self._document is None:
             return
         self._draw_bed()
@@ -164,17 +192,21 @@ class CanvasView(QGraphicsView):
                 continue
             for obj in layer.objects:
                 live.add(obj.id)
-                self._draw_object(obj, layer.params.line_width_mm)
+                self._draw_object(obj, layer.params.line_width_mm, QColor(layer.colour))
                 self._mark_off_bed(obj.bounds())
         self.selection = [object_id for object_id in self.selection if object_id in live]
-        margin = max(self.bed.width, self.bed.height) * 0.05
-        scene.setSceneRect(scene.itemsBoundingRect().adjusted(-margin, -margin, margin, margin))
+        # Room around the bed, a bed's size on every side: the view can only scroll as far as the scene
+        # reaches, and zooming around the pointer needs to scroll, even from a view fitted to the bed.
+        room = max(self.bed.width, self.bed.height)
+        scene.setSceneRect(scene.itemsBoundingRect().adjusted(-room, -room, room, room))
         self._update_overlay()
 
     def fit(self) -> None:
-        """Scale so that the whole work area is visible."""
+        """Scale so that the whole work area is visible, with a small margin."""
         if self._document is not None:
-            self.fitInView(self.scene().sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+            margin = max(self.bed.width, self.bed.height) * 0.05
+            bed = QRectF(self.bed.x, self.bed.y, self.bed.width, self.bed.height)
+            self.fitInView(bed.adjusted(-margin, -margin, margin, margin), Qt.AspectRatioMode.KeepAspectRatio)
             self.view_changed.emit()
 
     def _draw_bed(self) -> None:
@@ -211,7 +243,15 @@ class CanvasView(QGraphicsView):
         pen.setCosmetic(True)
         pen.setWidth(2)
         pen.setStyle(Qt.PenStyle.DashLine)
-        item = self.scene().addRect(area.x, area.y, area.width, area.height, pen)
+        if self._safe_zone:
+            outline = QPainterPath()
+            outline.moveTo(self._safe_zone[0].x, self._safe_zone[0].y)
+            for point in self._safe_zone[1:]:
+                outline.lineTo(point.x, point.y)
+            outline.closeSubpath()
+            item = self.scene().addPath(outline, pen)
+        else:
+            item = self.scene().addRect(area.x, area.y, area.width, area.height, pen)
         # Only a guide to look at. A rectangle item counts its whole inside as hit, so a tooltip here
         # popped up over most of an LP5's bed; it takes no mouse input at all.
         item.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
@@ -228,7 +268,7 @@ class CanvasView(QGraphicsView):
         item.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         item.setToolTip("Outside the bed of the machine — it cannot be engraved there")
 
-    def _draw_object(self, obj: DocumentObject, line_width_mm: float) -> None:
+    def _draw_object(self, obj: DocumentObject, line_width_mm: float, ink: QColor = _INK) -> None:
         if isinstance(obj, ImageObject):
             pixmap = QPixmap.fromImage(QImage.fromData(obj.data))
             if pixmap.isNull():
@@ -249,10 +289,16 @@ class CanvasView(QGraphicsView):
             if obj.fill and obj.stroke_width_mm is None:
                 pen = QPen(Qt.PenStyle.NoPen)  # filled and unstroked, like the rasteriser draws it
             else:
-                pen = QPen(_INK, width)
+                pen = QPen(ink, width)
                 pen.setCapStyle(Qt.PenCapStyle.RoundCap)  # as the rasteriser strokes it
                 pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-            brush = QBrush(_INK) if obj.fill else QBrush(Qt.BrushStyle.NoBrush)
+            if obj.fill:
+                translucent = QColor(ink)
+                translucent.setAlpha(FILL_ALPHA)
+                brush = QBrush(translucent)
+            else:
+                brush = QBrush(Qt.BrushStyle.NoBrush)
+                self._hollow.add(obj.id)
             item = self.scene().addPath(path, pen, brush)
         item.setData(0, obj.id)
         self._items[obj.id] = item
@@ -307,11 +353,38 @@ class CanvasView(QGraphicsView):
 
     def object_at(self, position) -> str | None:
         """The topmost object under the pointer. A locked one is not there as far as the mouse cares —
-        otherwise it would swallow the click and block the band select that was meant to go around it."""
-        for item in self.items(position.toPoint()):
-            if item.data(0) and item.data(0) not in self._locked:
-                return item.data(0)
+        otherwise it would swallow the click and block the band select that was meant to go around it.
+
+        An unfilled shape is only its outline, picked within :data:`HIT_PX` of it. Qt counts the inside of
+        a closed path as part of the item even without a brush, which made an empty rectangle a lid over
+        everything drawn beneath it. The tolerance is what makes a 0.1 mm line clickable at all.
+        """
+        centre = position.toPoint()
+        near = QRect(centre.x() - HIT_PX, centre.y() - HIT_PX, 2 * HIT_PX + 1, 2 * HIT_PX + 1)
+        scene_point = self.mapToScene(centre)
+        tolerance = HIT_PX / max(self.transform().m11(), 1e-6)
+        for item in self.items(near):
+            object_id = item.data(0)
+            if not object_id or object_id in self._locked:
+                continue
+            if object_id in self._hollow:
+                if not self._on_outline(item, scene_point, tolerance):
+                    continue
+            elif not item.contains(item.mapFromScene(scene_point)):
+                continue
+            return object_id
         return None
+
+    @staticmethod
+    def _on_outline(item, point, tolerance: float) -> bool:
+        stroker = QPainterPathStroker()
+        stroker.setWidth(item.pen().widthF() + 2 * tolerance)
+        return stroker.createStroke(item.path()).contains(item.mapFromScene(point))
+
+    def in_selection(self, point: Point) -> bool:
+        """Whether ``point`` lies inside the selection's bounding box — where a drag moves it."""
+        box = self.selection_bounds()
+        return box is not None and box.x <= point.x <= box.right and box.y <= point.y <= box.bottom
 
     def handle_at(self, position) -> int | None:
         for item in self.items(position.toPoint()):
@@ -372,13 +445,24 @@ class CanvasView(QGraphicsView):
 
     def begin_preview(self) -> None:
         """Remember where the selected items sit, so a drag can show the result before committing."""
-        self._preview_base = {i: self._items[i].transform() for i in self.selection if i in self._items}
+        # A path is previewed by redrawing it, not by transforming the item: a transformed item scales its
+        # pen too, and the outline would seem to thicken while a handle is dragged. Bitmaps have no pen.
+        self._preview_base = {}
+        for object_id in self.selection:
+            item = self._items.get(object_id)
+            if item is None:
+                continue
+            is_path = isinstance(item, QGraphicsPathItem) and item.transform().isIdentity()
+            self._preview_base[object_id] = QPainterPath(item.path()) if is_path else item.transform()
         self._preview_bounds = self.selection_bounds()
 
     def preview(self, transform: DocTransform) -> None:
         matrix = _qt_transform(transform)
         for object_id, base in self._preview_base.items():
-            self._items[object_id].setTransform(base * matrix)
+            if isinstance(base, QPainterPath):
+                self._items[object_id].setPath(matrix.map(base))
+            else:
+                self._items[object_id].setTransform(base * matrix)
         if self._preview_bounds is not None:
             for item in self._overlay:
                 self.scene().removeItem(item)
@@ -453,7 +537,20 @@ class CanvasView(QGraphicsView):
         scene = self.mapToScene(position.toPoint())
         return Point(scene.x(), scene.y())
 
+    def _pan_by(self, position) -> None:
+        delta = position - self._pan_from
+        self._pan_from = position
+        self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - round(delta.x()))
+        self.verticalScrollBar().setValue(self.verticalScrollBar().value() - round(delta.y()))
+
     def mousePressEvent(self, event) -> None:
+        if event.button() is Qt.MouseButton.MiddleButton:
+            # Middle drag pans in every tool, without disturbing it: a half-drawn polyline keeps its points.
+            self._pan_from = event.position()
+            self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+            return
+        if self._pan_from is not None:
+            return
         if self.tool.name == "pan":
             super().mousePressEvent(event)
             return
@@ -463,12 +560,19 @@ class CanvasView(QGraphicsView):
     def mouseMoveEvent(self, event) -> None:
         point = self._mm(event.position())
         self.cursor_moved.emit(point)
+        if self._pan_from is not None:
+            self._pan_by(event.position())
+            return
         if self.tool.name == "pan":
             super().mouseMoveEvent(event)
             return
         self.tool.move(self, point, event)
 
     def mouseReleaseEvent(self, event) -> None:
+        if event.button() is Qt.MouseButton.MiddleButton and self._pan_from is not None:
+            self._pan_from = None
+            self.viewport().unsetCursor()  # back to the tool's, which the view carries
+            return
         if self.tool.name == "pan":
             super().mouseReleaseEvent(event)
             return
@@ -492,12 +596,29 @@ class CanvasView(QGraphicsView):
             super().keyPressEvent(event)
 
     def wheelEvent(self, event) -> None:
-        """Zoom on the wheel; panning is the pan tool's or the scrollbars' job."""
+        """Zoom on the wheel, keeping the point under the pointer where it is; panning is a middle drag,
+        the pan tool's or the scrollbars' job.
+
+        Done by hand rather than with Qt's ``AnchorUnderMouse``: that anchor uses the last position Qt's
+        own mouse handling saw, and the tools take the mouse moves before Qt does, so it zoomed around a
+        stale point, usually a corner of the view.
+        """
         factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
         scale = self.transform().m11() * factor
-        if 0.05 < scale < 200:
-            self.scale(factor, factor)
-            self.view_changed.emit()
+        if not 0.05 < scale < 200:
+            return
+        at = event.position().toPoint()
+        under = self.mapToScene(at)
+        anchor = self.transformationAnchor()
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
+        self.scale(factor, factor)
+        self.setTransformationAnchor(anchor)
+        # Scroll so the same point of the drawing is back under the pointer. Where the view cannot scroll
+        # that far (zoomed out past the drawing's edge), Qt centres it instead.
+        moved = self.mapFromScene(under) - at
+        self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() + moved.x())
+        self.verticalScrollBar().setValue(self.verticalScrollBar().value() + moved.y())
+        self.view_changed.emit()
 
     def scrollContentsBy(self, dx: int, dy: int) -> None:
         super().scrollContentsBy(dx, dy)

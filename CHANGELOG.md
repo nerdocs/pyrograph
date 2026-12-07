@@ -1,5 +1,80 @@
 # Changelog
 
+## Unreleased
+
+- Layer management: add, delete, reorder, rename and recolour layers in the layer panel, all undoable. The
+  list is the job, burned top to bottom; a new layer copies the selected layer's settings. Each layer has a
+  colour the canvas draws its objects in (saved in `project.json`; the SVG stays black).
+- Resizing a shape no longer changes its stroke width, with the handles or the properties panel, matching
+  Design Space; the drag preview no longer thickens the line on screen either.
+- An unfilled shape is picked by its outline (within a few pixels), so it no longer hides what lies under
+  it; a selection can be dragged from anywhere inside its box. Filled areas are drawn see-through.
+- Properties panel: the selection's position and size typed in millimetres (scaled about its top-left
+  corner, proportions optional), its layer, fill and outline width. For a text: content, font, bold/italic
+  (real font files only, no synthetic bold) and letter spacing (`TextObject.letter_spacing_mm`).
+- Number fields in the layer and properties panels apply themselves half a second after the last change:
+  the arrow buttons work without Enter, and a burst of clicks is one undo step.
+- "Lock proportions" (properties panel, on by default) also governs the canvas scale handles, edge handles
+  included; Shift while dragging a handle does the opposite for that drag.
+- Text is shaped and drawn by HarfBuzz: kerning and ligatures now apply, so kerned pairs sit closer than
+  before. A Weight slider (100–900) draws a variable font at its real weight and emboldens or thins any
+  other font synthetically; a Slant field leans it. Glyph overlaps are merged (skia-pathops), so variable
+  fonts and heavy weights no longer burn holes where a glyph's pieces overlap. New dependencies:
+  `uharfbuzz`, `skia-pathops`.
+- A middle-button drag pans the canvas in every tool. Each tool has a key: V select, H pan, L line,
+  R rectangle, E ellipse, P polyline, G polygon, T text, Q QR code, B barcode (shown in the tooltips).
+- Vector engraving on the LP5: a layer of shapes and text is traced, with fills hatched, and sent the way
+  Design Space sends vectors, as a G-code file (`0x20`) plus print start. The G-code follows LDS' own
+  `svg2gcode` output line for line, with a 0.01 mm grid added (`M3042`). A layer holding an image is
+  raster, and any layer can be forced to raster; the layer list and panel say which each layer is.
+  Paths are ordered nearest-neighbour. Verified on an LP5 with the blue laser: a 5 mm square lands
+  exactly on its frame (a file's coordinates are the device's own, with no G-code offset), the outline
+  of the best area and a centre mark burn where drawn, and print start's speed sets the burn speed.
+- Laser alignment for machines with two lasers: where the IR spot lands relative to the blue frame, entered
+  in mm in the device panel, remembered per machine (by the name it reports, e.g. `LP5-CE4B32`), and
+  cancelled by shifting that laser's jobs, raster and vector alike. Framing is the reference and is not
+  shifted. Measured on an LP5: IR 0.22 mm left of blue, the same across the bed; entering X −0.22 lines
+  the two lasers up exactly.
+- Union, Subtract, Intersect and Exclude in the Modify menu (Inkscape's keys), done with Skia so curves stay
+  curves. Subtract cuts the bottom shape with everything above it: knockout text is a plate minus its text.
+  The result takes the bottom shape's place and settings; text becomes outlines after a warning; bitmaps
+  and open lines are refused. One undo step.
+- Speed and depth say which one counts. On a vector layer, speed "from depth" (formerly "device default")
+  lets the machine pick the speed from depth with its own curve, as Design Space does, and the LP5's curve
+  is shown beside depth (≈ 3457 mm/s at depth 10); any other speed greys depth out. On an LP5 raster layer
+  speed is not offered, because the firmware burns a bitmap dot by dot and only depth (the dwell on each
+  dot, depth × 20 µs) counts. The LP2 does the same (firmware 3.16 never reads print start's speed), so it
+  behaves identically. Speed goes up to 10 000 mm/s, the range the LP5's own curve covers.
+- A layer burning more than one pass says which pass is running ("engraving Logo, pass 2 of 3"), and its
+  progress bar covers the whole layer instead of filling up again every pass. From the LP5's status byte
+  18, measured: the pass that is burning, counting from 1, while the percentage restarts each pass. The
+  mock device counts passes the same way.
+- Vector jobs always send their header at 1K (254 dpi). A layer switched back from raster kept its raster
+  resolution, hidden on a vector layer, and an LP5 given the same job with an 8K (1270 dpi) header ran
+  its passes without firing at all. Confirmed on the machine both ways.
+- The wheel zooms around the pointer. It used Qt's anchor, which tracks the mouse only through Qt's own
+  handling, which the tools bypass, so it zoomed around a stale point, usually a corner. The canvas now
+  extends a bed's size beyond the bed so the view can always scroll to keep the pointer's spot in place,
+  and Fit to window fits the bed itself.
+- Layers open to list their objects. Selecting one there selects it on the canvas and the other way round;
+  objects can be moved up and down their layer, dragged into another layer, renamed and deleted from the
+  list, and layers can be dragged into a new order.
+- LP5 safe zone: the canvas draws LDS' "optimal laser engraving area" (the best area with rounded
+  corners, where the beam can't reach the bed) instead of the plain rectangle, and framing outside it
+  says so in the status bar, as LDS does, without refusing.
+- Vector jobs show the pass and the time elapsed instead of a percentage: on an LP5 the percentage of a
+  G-code file is the firmware's place in the file, 87–93 % within half a second.
+- A job the machine holds is shown as paused, with the pause button following it, as in LDS: an LP5 holds
+  a job it refuses to start and never resumes it by itself. A block (guard open, fan out) must hold for
+  three polls before a job is refused or stopped, since an LP5 reports a stale error 1 for a poll or two
+  after a frame or a job. `wait_until_done` stops a held job with an error instead of waiting forever.
+- Vector header comment corrected: an 8K header fails because the LP5 reads the box as 0.1 mm and refuses
+  anything past 1600 (error 6), not for an unknown reason.
+- Abort works: the button raised "native Qt signal instance 'abort_requested' is not callable" and never
+  reached the worker (it was passed as `clicked=`, which PySide calls).
+- Quitting during a job asks, then stops the job before closing. A watchdog process stops the engraver if
+  PyroGraph crashes or is killed while connected over USB.
+
 ## 0.2.0 — 2026-12-06
 
 - LaserPecker 5 support, verified on an LP5 (firmware 8.0.0): the model is read from the firmware version

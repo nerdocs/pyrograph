@@ -8,17 +8,45 @@ from __future__ import annotations
 
 from laserpecker import models
 from laserpecker.device import IDENTIFY_TIMEOUT_S, LaserPecker
-from laserpecker.protocol import ProtocolError, Status, WorkMode, print_start
+from laserpecker.gcode import vector_gcode
+from laserpecker.protocol import ProtocolError, Query, Status, WorkMode, parse_name, print_start, query
 from laserpecker.transport import MockTransport, TransportError
 
-from ..document import Rect
-from ..job import RasterJob
+from ..document import Point, Rect
+from ..job import RasterJob, VectorJob
 from .base import DeviceProfile, DeviceState, DeviceStatus, LaserOption
+
+
+def rounded_zone(area: Rect, ratio_w: float, ratio_h: float, steps: int = 16) -> tuple[Point, ...]:
+    """LDS' "optimal laser engraving area" on ``area``, as a polygon.
+
+    The same shape LDS' canvas draws (``__render``): each side keeps its middle ``ratio`` straight, centred,
+    and each corner is a quadratic curve from the end of one straight to the start of the next, with the
+    area's corner as its control point. The curves are flattened into ``steps`` segments each.
+    """
+    x0, y0, w, h = area.x, area.y, area.width, area.height
+    half_w, half_h = w * ratio_w / 2, h * ratio_h / 2
+    cx, cy = x0 + w / 2, y0 + h / 2
+    x1, y1 = x0 + w, y0 + h
+    corners = (  # (start, control, end) for each corner, going round clockwise on screen from the top
+        ((x1 - (w / 2 - half_w), y0), (x1, y0), (x1, cy - half_h)),
+        ((x1, cy + half_h), (x1, y1), (cx + half_w, y1)),
+        ((cx - half_w, y1), (x0, y1), (x0, cy + half_h)),
+        ((x0, cy - half_h), (x0, y0), (cx - half_w, y0)),
+    )
+    points: list[Point] = []
+    for (sx, sy), (kx, ky), (ex, ey) in corners:
+        for step in range(steps + 1):
+            t = step / steps
+            u = 1 - t
+            points.append(Point(u * u * sx + 2 * u * t * kx + t * t * ex, u * u * sy + 2 * u * t * ky + t * t * ey))
+    return tuple(points)
 
 
 def profile_for_model(model: models.Model) -> DeviceProfile:
     """The application's view of a LaserPecker model: its work area, resolutions and capabilities."""
     best = model.best_area_rect()
+    zone = rounded_zone(Rect(*best), *model.safe_zone_ratio) if best and model.safe_zone_ratio else ()
     return DeviceProfile(
         name=model.name,
         width_mm=model.area_mm[0],
@@ -33,15 +61,30 @@ def profile_for_model(model: models.Model) -> DeviceProfile:
         if len(model.lasers) > 1
         else (),
         best_area=Rect(*best) if best else None,
+        safe_zone=zone,
         raster=True,
-        paths=False,  # the line/fill command (0x40) is not decoded yet
+        # Vector jobs go as G-code files (0x20) where the model runs them; the LP2's own line format
+        # (0x40) is not decoded.
+        paths=model.gcode_files,
         rotary=True,
         autofocus=True,
+        depth_speeds=model.depth_speed_mm_s,
+        raster_speed=model.raster_speed,
+        dot_dwell_us=model.dot_dwell_us,
     )
 
 
 LP2 = profile_for_model(models.LP2)
 LP5 = profile_for_model(models.LP5)
+
+VECTOR_HEADER_DPI = 254.0
+"""The resolution a vector job's header is given at (1K), as LDS always sends it: 10 px per mm."""
+
+
+def query_name(driver: LaserPecker) -> str:
+    """The name the device reports for itself. Short timeout: an LP2 does not answer this one."""
+    return parse_name(driver.request(query(Query.NAME), timeout=IDENTIFY_TIMEOUT_S)) or ""
+
 
 #: Shown while the device reports error 1, LDS' "not in a safe state and free mode is off". On an LP5 both
 #: an open front guard and an unplugged fan raise it, and it clears as soon as the cause is gone (measured,
@@ -89,10 +132,24 @@ class LaserPeckerDevice:
         self.driver = driver or LaserPecker()
         self.model = self.driver.model
         self.profile = profile_for_model(self.model)
+        self.identity = self._read_identity()
+        """Which unit this is, for settings that belong to one machine rather than a model: the name it
+        reports (an LP5 says ``LP5-CE4B32``), or the model's name where it reports none."""
         self.free_mode = self._read_free_mode() if self.model.safety_interlock else None
         """Whether the device is in free mode (engraving allowed without the guard). PyroGraph does not
         support it on a model with a checked interlock: while it is on, no job may start. ``None`` if the
         device did not say, or on a model where it is not looked at."""
+        self._vector_job = False
+        """Whether the job last started is a vector (G-code file) job, whose percentage means nothing: for
+        those the status byte is the firmware's place in the file, not how far the burn has come (an LP5
+        reads 87–93 % within half a second, and ends at 93 %)."""
+
+    def _read_identity(self) -> str:
+        try:
+            name = query_name(self.driver)
+        except (TransportError, ProtocolError):
+            name = ""
+        return name or self.model.name
 
     def _read_free_mode(self) -> bool | None:
         try:
@@ -117,11 +174,16 @@ class LaserPeckerDevice:
         except TransportError as error:
             return DeviceStatus(DeviceState.OFFLINE, message=str(error))
         blocked = blocked_reason(raw, self.free_mode, self.model)
-        if raw.w_state == 4:  # held — the same value the driver's status uses to mean "not finished"
-            return DeviceStatus(DeviceState.PAUSED, progress=raw.rate, blocked=blocked)
+        progress = None if self._vector_job else raw.rate
+        if raw.held:  # paused, or a job the machine refused to start and holds
+            return DeviceStatus(DeviceState.PAUSED, progress=progress, blocked=blocked, current_pass=raw.print_times)
         state = _STATE.get(raw.mode, DeviceState.IDLE)
         message = raw.error_text if state is DeviceState.ERROR else ASLEEP if state is DeviceState.ASLEEP else ""
-        return DeviceStatus(state, progress=raw.rate, message=message, blocked=blocked)
+        # Status byte 18 is the pass that is burning, from 1 (measured on an LP5 over three passes).
+        current_pass = raw.print_times if state is DeviceState.RUNNING else None
+        return DeviceStatus(
+            state, progress=progress, message=message, blocked=blocked, current_pass=current_pass
+        )
 
     def frame(self, bounds: Rect, power: int = 1) -> None:
         self.driver.preview(bounds.x, bounds.y, bounds.width, bounds.height, power)
@@ -129,17 +191,21 @@ class LaserPeckerDevice:
     def stop_frame(self) -> None:
         self.driver.preview_stop()
 
-    def run(self, job: RasterJob, name: str = "pyrograph", progress=None) -> None:
-        """Upload the raster and start engraving. Returns once the device has taken the job.
+    def run(self, job: RasterJob | VectorJob, name: str = "pyrograph", progress=None) -> None:
+        """Upload the job and start engraving. Returns once the device has taken the job.
 
         Free mode is asked again first: it can be switched on at the machine or in the vendor app after
         connecting, and the status poll only knows what was read then.
         """
-        ltype, frequency = self._laser_settings(job.params.laser_nm, job.params.frequency_khz)
         if self.model.safety_interlock:
             self.free_mode = self._read_free_mode()
             if self.free_mode:
                 raise ValueError(f"Not engraving: {FREE_MODE} — switch it off in the vendor app or reconnect")
+        self._vector_job = isinstance(job, VectorJob)
+        if isinstance(job, VectorJob):
+            self._run_vector(job, name, progress)
+            return
+        ltype, frequency = self._laser_settings(job.params.laser_nm, job.params.frequency_khz)
         file_id = self.driver.upload_raster(job.raster, job.x_mm, job.y_mm, job.dpi, name, progress)
         self.driver.send(
             print_start(
@@ -148,6 +214,41 @@ class LaserPeckerDevice:
                 depth=job.params.depth,
                 nx=job.x_px,
                 ny=job.y_px,
+                times=job.params.passes,
+                speed=job.params.speed_mm_s,
+                ltype=ltype,
+                frequency=frequency,
+            )
+        )
+
+    def _run_vector(self, job: VectorJob, name: str, progress) -> None:
+        """A vector job, the way LDS sends one: a G-code file (``0x20``), then print start.
+
+        The file carries the outlines in device millimetres, ``nx``/``ny`` the bounding box's corner in
+        pixels, which is all print start learns of where the job is. Speed and power come from print start
+        as for a raster; the file's own ``F`` and ``S`` are overridden.
+
+        The header's box is always given at :data:`VECTOR_HEADER_DPI`, not at the layer's resolution. An
+        LP5 reads the box and origin as 0.1 mm whatever the header's dpi field says, and refuses the job
+        (error 6, one beep, nothing burns) when ``nx + w`` or ``ny + h`` passes 1600 (firmware 8.0.9
+        ``0x0802beb4``, and measured): at 8K most positions on the bed do. LDS offers no resolution for a
+        vector layer either, so it always sends 1K.
+        """
+        if not self.model.gcode_files:
+            raise ValueError(f"{self.profile.name} cannot run vector jobs; switch the layer to raster")
+        ltype, frequency = self._laser_settings(job.params.laser_nm, job.params.frequency_khz)
+        dpi = VECTOR_HEADER_DPI
+        gcode = vector_gcode(([(p.x, p.y) for p in line] for line in job.polylines), depth=job.params.depth)
+        box = job.bounds
+        file_id = self.driver.upload_gcode(gcode, box.x, box.y, box.width, box.height, dpi, name, progress)
+        nx, ny = self.driver.gcode_origin(box.x, box.y, dpi)
+        self.driver.send(
+            print_start(
+                file_id=file_id,
+                power=job.params.power,
+                depth=job.params.depth,
+                nx=nx,
+                ny=ny,
                 times=job.params.passes,
                 speed=job.params.speed_mm_s,
                 ltype=ltype,

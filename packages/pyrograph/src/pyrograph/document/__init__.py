@@ -5,24 +5,31 @@ hardware, and a later GUI change touches nothing below it.
 """
 
 from .commands import (
+    AddLayer,
     AddObject,
     Command,
     CommandGroup,
+    MoveLayer,
     MoveObject,
+    RemoveLayer,
     RemoveObject,
+    SetLayerFields,
     SetLayerParams,
     SetLayerVisible,
+    SetObjectFields,
     TransformObject,
     UndoStack,
 )
 from .document import Document
 from .geometry import Close, CubicTo, LineTo, MoveTo, Path, Point, Rect, Transform
-from .layer import LaserParams, Layer
-from .objects import DocumentObject, ImageObject, PathObject, TextObject, new_id
+from .layer import LAYER_COLOURS, LaserParams, Layer
+from .objects import DocumentObject, FontWeights, ImageObject, PathObject, TextObject, font_weights, new_id
 from .serialize import PygLoad, load_pyg, save_pyg
 from .svg import SvgImport, SvgImportError, import_svg
 
 __all__ = [
+    "LAYER_COLOURS",
+    "AddLayer",
     "AddObject",
     "Close",
     "Command",
@@ -30,10 +37,12 @@ __all__ = [
     "CubicTo",
     "Document",
     "DocumentObject",
+    "FontWeights",
     "ImageObject",
     "LaserParams",
     "Layer",
     "LineTo",
+    "MoveLayer",
     "MoveObject",
     "MoveTo",
     "Path",
@@ -41,15 +50,19 @@ __all__ = [
     "Point",
     "PygLoad",
     "Rect",
+    "RemoveLayer",
     "RemoveObject",
+    "SetLayerFields",
     "SetLayerParams",
     "SetLayerVisible",
+    "SetObjectFields",
     "SvgImport",
     "SvgImportError",
     "TextObject",
     "Transform",
     "TransformObject",
     "UndoStack",
+    "font_weights",
     "import_svg",
     "load_pyg",
     "new_id",

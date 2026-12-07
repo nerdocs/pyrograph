@@ -6,6 +6,7 @@ undo stack, and a job reaches the device — here the mock one — and comes bac
 """
 
 import os
+import sys
 import time
 
 import pytest
@@ -27,6 +28,8 @@ from pyrograph.document import (  # noqa: E402
     PathObject,
     Point,
     Rect,
+    SetObjectFields,
+    Transform,
 )
 from pyrograph.gui import arrange  # noqa: E402
 from pyrograph.gui.device import DevicePanel  # noqa: E402
@@ -101,11 +104,11 @@ def test_layer_edit_goes_through_the_undo_stack(window):
 
 
 def test_visibility_toggle_is_undoable(window):
-    window.layers._list.item(0).setCheckState(Qt.CheckState.Unchecked)
+    window.layers.tree.topLevelItem(0).setCheckState(0, Qt.CheckState.Unchecked)
     assert window.document.layers[0].visible is False
     window.undo()
     assert window.document.layers[0].visible is True
-    assert window.layers._list.item(0).checkState() is Qt.CheckState.Checked
+    assert window.layers.tree.topLevelItem(0).checkState(0) is Qt.CheckState.Checked
 
 
 def test_engraving_runs_against_the_mock_device(app, window):
@@ -174,7 +177,7 @@ def test_dragging_an_object_moves_it_and_undoes_as_one_step(drawing):
     before = drawing.document.layers[0].objects[0].bounds()
 
     drawing.canvas.set_tool(SelectTool())
-    _drag(drawing.canvas, (30, 30), (50, 30))
+    _drag(drawing.canvas, (20, 30), (40, 30))  # an empty rectangle is picked by its edge
     after = drawing.document.layers[0].objects[0].bounds()
     assert after.x == pytest.approx(before.x + 20.0, abs=0.5)
     assert after.y == pytest.approx(before.y, abs=0.5)
@@ -183,7 +186,7 @@ def test_dragging_an_object_moves_it_and_undoes_as_one_step(drawing):
     assert drawing.document.layers[0].objects[0].bounds().x == pytest.approx(before.x)
 
 
-def test_a_handle_scales_the_selection_and_its_stroke(drawing):
+def test_a_handle_scales_the_selection_but_not_its_stroke(drawing):
     drawing.canvas.set_tool(ShapeTool("rect", "Rectangle"))
     _drag(drawing.canvas, (20, 20), (40, 40))
     obj = drawing.document.layers[0].objects[0]
@@ -194,7 +197,7 @@ def test_a_handle_scales_the_selection_and_its_stroke(drawing):
     box = drawing.canvas.selection_bounds()
     _drag(drawing.canvas, (box.right, box.bottom), (box.right + 20, box.bottom + 20))
     assert obj.bounds().width == pytest.approx(40.0, abs=1.0)
-    assert obj.stroke_width_mm == pytest.approx(0.8, abs=0.05)
+    assert obj.stroke_width_mm == pytest.approx(0.4)
 
 
 def test_dragging_the_background_selects_what_it_covers(drawing):
@@ -1057,3 +1060,873 @@ def test_falling_asleep_mid_job_reads_as_interrupted_not_finished(app, png_bytes
     document = Document(layers=[Layer(objects=[ImageObject(data=png_bytes, width_mm=10.0, height_mm=10.0)])])
     worker.engrave(document, "test")
     assert any("interrupted" in text for text in said), said
+
+
+# ---------------------------------------------------------------------- layer management
+
+
+def _layer_names(window) -> list[str]:
+    return [layer.name for layer in window.document.layers]
+
+
+def test_a_new_layer_copies_the_selected_layers_settings_and_takes_new_objects(window):
+    window.layers.power.setValue(33)
+    window.layers._apply_params()
+    window.layers.add_layer()
+
+    assert _layer_names(window) == ["Layer", "Layer 2"]
+    assert window.document.layers[1].params.power == 33
+    assert window.document.layers[1].colour != window.document.layers[0].colour
+    assert window.layers.current_index == 1
+    assert window.canvas.target_layer == 1  # what is drawn next goes into the new layer
+    window.undo()
+    assert _layer_names(window) == ["Layer"]
+
+
+def test_layers_reorder_rename_and_recolour_through_undo(window):
+    window.layers.add_layer()
+    window.layers.rename_layer("Outline")
+    window.layers.move_layer(-1)
+    assert _layer_names(window) == ["Outline", "Layer"]
+    assert window.layers.current_index == 0  # the moved layer stays selected
+    assert not window.layers.up_button.isEnabled()
+
+    window.layers.pick_colour("#9c36b5")
+    assert window.document.layers[0].colour == "#9c36b5"
+    for _ in range(3):
+        window.undo()
+    assert _layer_names(window) == ["Layer", "Layer 2"]
+
+
+def test_deleting_a_layer_takes_its_objects_and_the_last_one_stays(window):
+    assert not window.layers.remove_button.isEnabled()  # only one layer
+    window.layers.remove_layer(confirm=False)
+    assert len(window.document.layers) == 1
+
+    window.layers.add_layer()
+    window.layers.select_layer(0)
+    window.layers.remove_layer(confirm=False)
+    assert _layer_names(window) == ["Layer 2"]
+    assert not list(window.document.objects())
+    window.undo()
+    assert len(list(window.document.objects())) == 2
+
+
+def test_objects_are_drawn_in_their_layers_colour(window):
+    window.layers.pick_colour("#2f9e44")
+    path_item = next(i for i in window.canvas.scene().items() if i.data(0) and hasattr(i, "pen"))
+    assert path_item.pen().color().name() == "#2f9e44"
+
+
+def _listed(window, row: int = 0) -> list[str]:
+    item = window.layers.tree.topLevelItem(row)
+    return [item.child(i).text(0) for i in range(item.childCount())]
+
+
+def _ids(window, row: int = 0) -> list[str]:
+    return [obj.id for obj in window.document.layers[row].objects]
+
+
+def test_a_layer_opens_to_list_its_objects_and_stays_open(window):
+    path_id, _image_id = _ids(window)
+    assert _listed(window) == ["Path", "Image"]  # bottom of the stack first, as stored
+    window.layers.expand_layer(0)
+    window.apply(SetObjectFields(path_id, {"name": "Plate"}))
+    assert _listed(window) == ["Plate", "Image"]
+    assert window.layers.tree.topLevelItem(0).isExpanded()  # a rebuild keeps it open
+
+
+def test_selecting_in_the_list_selects_on_the_canvas_and_back(window):
+    path_id, image_id = _ids(window)
+    window.layers.tree.topLevelItem(0).child(1).setSelected(True)
+    assert window.canvas.selection == [image_id]
+    window.canvas.set_selection([path_id])
+    assert window.layers.selected_objects() == [path_id]
+    window.canvas.set_selection([])
+    assert window.layers.selected_objects() == []
+
+
+def test_hidden_layers_objects_cannot_be_selected_in_the_list(window):
+    window.layers.tree.topLevelItem(0).setCheckState(0, Qt.CheckState.Unchecked)
+    child = window.layers.tree.topLevelItem(0).child(0)
+    assert not child.flags() & Qt.ItemFlag.ItemIsSelectable
+
+
+def test_selected_objects_move_up_and_down_their_layer(window):
+    path_id, image_id = _ids(window)
+    window.canvas.set_selection([image_id])
+    assert not window.layers.down_button.isEnabled()  # already at the end
+    window.layers.up_button.click()
+    assert _ids(window) == [image_id, path_id]
+    assert window.canvas.selection == [image_id]  # still selected, in the list too
+    assert window.layers.selected_objects() == [image_id]
+    assert len(window.document.layers) == 1  # the layer did not move
+    window.undo()
+    assert _ids(window) == [path_id, image_id]
+
+
+def test_objects_dropped_on_another_layer_move_into_it(window):
+    from PySide6.QtWidgets import QAbstractItemView
+
+    Position = QAbstractItemView.DropIndicatorPosition
+    path_id, image_id = _ids(window)
+    window.layers.add_layer()
+    window.canvas.set_selection([path_id])
+    window.layers.drop(window.layers.tree.topLevelItem(1), Position.OnItem)
+    assert _ids(window, 0) == [image_id] and _ids(window, 1) == [path_id]
+    assert window.canvas.selection == [path_id]
+    assert window.layers.current_index == 1
+
+    # Back, below the image: on top of it in the stack.
+    window.canvas.set_selection([path_id])
+    window.layers.drop(window.layers.tree.topLevelItem(0).child(0), Position.BelowItem)
+    assert _ids(window, 0) == [image_id, path_id] and _ids(window, 1) == []
+    window.undo()
+    window.undo()
+    assert _ids(window, 0) == [path_id, image_id]
+
+
+def test_layers_dropped_above_another_move_before_it(window):
+    from PySide6.QtWidgets import QAbstractItemView
+
+    window.layers.add_layer()
+    window.layers.rename_layer("Second")
+    window.layers.tree.setCurrentItem(window.layers.tree.topLevelItem(1))  # the layer alone selected
+    window.layers.drop(window.layers.tree.topLevelItem(0), QAbstractItemView.DropIndicatorPosition.AboveItem)
+    assert _layer_names(window) == ["Second", "Layer"]
+    assert window.layers.current_index == 0
+    window.undo()
+    assert _layer_names(window) == ["Layer", "Second"]
+
+
+def test_rename_and_delete_work_on_the_selected_objects(window):
+    path_id, image_id = _ids(window)
+    window.canvas.set_selection([path_id])
+    assert window.layers.remove_button.toolTip() == "Delete the selected objects"
+    window.layers.rename_object(path_id, "Plate")
+    assert window.document.object(path_id).name == "Plate"
+    window.layers.remove()
+    assert _ids(window) == [image_id]
+    assert len(window.document.layers) == 1  # the layer stays
+
+
+# ---------------------------------------------------------------------- properties
+
+
+def _select_rect(window):
+    rect = window.document.layers[0].objects[0]
+    window.canvas.set_selection([rect.id])
+    return rect
+
+
+def test_typing_a_size_makes_the_shape_exactly_that_big(window):
+    rect = _select_rect(window)  # 30 × 20 at (10, 10)
+    panel = window.properties
+    assert panel.width.value() == pytest.approx(30.0)
+
+    panel.lock_proportions.setChecked(False)
+    panel.width.setValue(5.0)
+    panel.width.editingFinished.emit()
+    panel.height.setValue(5.0)
+    panel.height.editingFinished.emit()
+    box = rect.bounds()
+    assert (box.x, box.y, box.width, box.height) == pytest.approx((10.0, 10.0, 5.0, 5.0))
+
+    window.undo()
+    window.undo()
+    assert rect.bounds().width == pytest.approx(30.0)
+
+
+def test_keeping_proportions_scales_both_sides(window):
+    rect = _select_rect(window)
+    window.properties.width.setValue(15.0)
+    window.properties.width.editingFinished.emit()
+    assert (rect.bounds().width, rect.bounds().height) == pytest.approx((15.0, 10.0))
+
+
+def test_typing_a_position_moves_the_selection(window):
+    rect = _select_rect(window)
+    window.properties.x.setValue(50.0)
+    window.properties.x.editingFinished.emit()
+    assert (rect.bounds().x, rect.bounds().y) == pytest.approx((50.0, 10.0))
+
+
+def test_an_untouched_field_writes_nothing(window):
+    _select_rect(window)
+    window.properties.width.editingFinished.emit()  # focus passing through
+    window.properties.outline.editingFinished.emit()
+    assert not window.undo_stack.can_undo
+
+
+def test_fill_and_outline_are_set_from_the_panel(window):
+    rect = _select_rect(window)
+    window.properties.fill.click()
+    assert rect.fill is True
+    window.properties.outline.setValue(0.3)
+    window.properties.outline.editingFinished.emit()
+    assert rect.stroke_width_mm == pytest.approx(0.3)
+    window.properties.outline.setValue(0.0)  # "auto": back to the layer's width
+    window.properties.outline.editingFinished.emit()
+    assert rect.stroke_width_mm is None
+
+
+def test_the_layer_box_moves_the_selection_to_another_layer(window):
+    window.layers.add_layer()
+    rect = _select_rect(window)
+    assert window.properties.layer.currentIndex() == 0
+    window.properties.layer.setCurrentIndex(1)
+    window.properties.layer.activated.emit(1)
+    assert window.document.find(rect.id)[0] == 1
+    assert window.canvas.selection == [rect.id]  # still selected after the move
+
+
+def test_text_properties_edit_the_text_object(window, font_path):
+    from pyrograph.document import TextObject
+
+    text = TextObject(name="t", text="Hi", font_path=font_path, size_mm=10.0)
+    window.apply(AddObject(0, text))
+    window.canvas.set_selection([text.id])
+    panel = window.properties
+    assert not panel._text_box.isHidden()
+
+    panel.text.setText("Hello")
+    panel.text.editingFinished.emit()
+    panel.size.setValue(5.0)
+    panel.size.editingFinished.emit()
+    panel.spacing.setValue(1.0)
+    panel.spacing.editingFinished.emit()
+    assert (text.text, text.size_mm, text.letter_spacing_mm) == ("Hello", 5.0, 1.0)
+
+    _select_rect(window)
+    assert panel._text_box.isHidden()  # a shape has no text settings
+
+
+# ---------------------------------------------------------------------- picking and drawing
+
+
+def _two_layers(drawing):
+    """A small filled square on the first layer, under an empty rectangle around it on a second."""
+    from pyrograph.document import AddLayer
+
+    small = PathObject(name="small", path=Path.rect(40, 40, 10, 10), fill=True)
+    frame = PathObject(name="frame", path=Path.rect(20, 20, 50, 50))
+    drawing.apply(AddObject(0, small))
+    drawing.apply(AddLayer(Layer(name="top")))
+    drawing.apply(AddObject(1, frame))
+    drawing.canvas.set_tool(SelectTool())
+    return small, frame
+
+
+def _click(view, at_mm):
+    _drag(view, at_mm, at_mm)
+
+
+def test_an_empty_shape_does_not_hide_what_is_beneath_it(drawing):
+    small, frame = _two_layers(drawing)
+    _click(drawing.canvas, (45, 45))
+    assert drawing.canvas.selection == [small.id]
+    _click(drawing.canvas, (20, 35))  # on the frame's left edge
+    assert drawing.canvas.selection == [frame.id]
+    _click(drawing.canvas, (30, 30))  # inside the selected frame, on nothing: it stays selected
+    assert drawing.canvas.selection == [frame.id]
+    _click(drawing.canvas, (90, 90))  # the bare bed
+    assert drawing.canvas.selection == []
+
+
+def test_a_selection_is_dragged_from_anywhere_inside_its_box(drawing):
+    _small, frame = _two_layers(drawing)
+    drawing.canvas.set_selection([frame.id])
+    _drag(drawing.canvas, (30, 30), (35, 30))
+    assert frame.bounds().x == pytest.approx(25.0, abs=0.5)
+
+
+def test_a_fill_is_drawn_see_through(drawing):
+    small, _frame = _two_layers(drawing)
+    item = drawing.canvas._items[small.id]
+    assert 0 < item.brush().color().alpha() < 255
+
+
+def test_dragging_a_handle_does_not_thicken_the_line_on_screen(drawing):
+    _small, frame = _two_layers(drawing)
+    drawing.canvas.set_selection([frame.id])
+    drawing.canvas.begin_preview()
+    drawing.canvas.preview(Transform.scale(3.0))
+    item = drawing.canvas._items[frame.id]
+    assert item.transform().isIdentity()  # the path is redrawn, so the pen keeps its width
+    assert item.path().boundingRect().width() == pytest.approx(150.0)
+
+
+def test_an_arrow_click_in_the_properties_applies_without_enter(app, window):
+    rect = _select_rect(window)
+    window.properties.lock_proportions.setChecked(False)
+    for _ in range(3):
+        window.properties.width.stepUp()  # three quick clicks
+    assert _pump(app, lambda: rect.bounds().width == pytest.approx(33.0), timeout=3.0)
+    window.undo()  # the burst was one edit
+    assert rect.bounds().width == pytest.approx(30.0)
+
+
+def test_an_arrow_click_in_the_layer_panel_applies_without_enter(app, window):
+    window.layers.power.stepUp()
+    window.layers.power.stepUp()
+    assert _pump(app, lambda: window.document.layers[0].params.power == 62, timeout=3.0)
+    window.undo()
+    assert window.document.layers[0].params.power == 60
+
+
+def _drag_handle_of_a_wide_rect(drawing, handle_at, to, modifiers=Qt.KeyboardModifier.NoModifier):
+    rect = PathObject(path=Path.rect(20, 20, 40, 20))
+    drawing.apply(AddObject(0, rect))
+    drawing.canvas.set_tool(SelectTool())
+    drawing.canvas.set_selection([rect.id])
+    _drag(drawing.canvas, handle_at, to, modifiers)
+    return rect.bounds()
+
+
+def test_locked_proportions_hold_for_an_edge_handle_too(drawing):
+    assert drawing.canvas.lock_proportions
+    box = _drag_handle_of_a_wide_rect(drawing, (60, 30), (80, 30))  # right edge, 40 → 60 mm wide
+    assert (box.width, box.height) == pytest.approx((60.0, 30.0), abs=0.5)
+
+
+def test_shift_frees_locked_proportions_for_one_drag(drawing):
+    box = _drag_handle_of_a_wide_rect(drawing, (60, 30), (80, 30), Qt.KeyboardModifier.ShiftModifier)
+    assert (box.width, box.height) == pytest.approx((60.0, 20.0), abs=0.5)
+
+
+def test_unticking_the_lock_frees_the_handles(drawing):
+    drawing.properties.lock_proportions.setChecked(False)
+    assert not drawing.canvas.lock_proportions
+    box = _drag_handle_of_a_wide_rect(drawing, (60, 40), (80, 50))  # bottom-right corner
+    assert (box.width, box.height) == pytest.approx((60.0, 30.0), abs=0.5)
+
+
+def test_the_weight_slider_sets_and_resets_a_texts_weight(app, window, font_path):
+    from pyrograph.document import TextObject, font_weights
+
+    text = TextObject(name="t", text="Hi", font_path=font_path, size_mm=10.0)
+    window.apply(AddObject(0, text))
+    window.canvas.set_selection([text.id])
+    panel = window.properties
+    assert panel.weight.value() == font_weights(font_path).own  # shows the file's own weight
+    assert not panel.weight_reset.isEnabled()
+
+    target = 300 if font_weights(font_path).own > 500 else 700
+    panel.weight_slider.setValue(target)
+    assert _pump(app, lambda: text.weight == target, timeout=3.0)  # applied once the slider rests
+    assert panel.weight_reset.isEnabled()
+    panel.weight_reset.click()
+    assert text.weight is None
+
+
+# ---------------------------------------------------------------------- navigation and shortcuts
+
+
+def _press(view, kind, at, button):
+    position = QPointF(*at)
+    return QMouseEvent(kind, position, view.viewport().mapToGlobal(position.toPoint()), button, button,
+                       Qt.KeyboardModifier.NoModifier)
+
+
+def _middle_drag(view, start, end):
+    view.mousePressEvent(_press(view, QEvent.Type.MouseButtonPress, start, Qt.MouseButton.MiddleButton))
+    view.mouseMoveEvent(_press(view, QEvent.Type.MouseMove, end, Qt.MouseButton.MiddleButton))
+    view.mouseReleaseEvent(_press(view, QEvent.Type.MouseButtonRelease, end, Qt.MouseButton.MiddleButton))
+
+
+def test_a_middle_drag_pans_in_any_tool_without_disturbing_it(app, drawing):
+    from pyrograph.gui.tools import PolylineTool
+
+    view = drawing.canvas
+    view.scale(8, 8)  # zoomed in, so there is somewhere to scroll to
+    app.processEvents()
+    tool = PolylineTool(close=False)
+    view.set_tool(tool)
+    _drag(view, (20, 20), (20, 20))  # the first point of a polyline
+    before = (view.horizontalScrollBar().value(), view.verticalScrollBar().value())
+
+    _middle_drag(view, (300, 300), (200, 250))
+    after = (view.horizontalScrollBar().value(), view.verticalScrollBar().value())
+    assert after == (before[0] + 100, before[1] + 50)
+    assert len(tool._points) == 1  # the polyline is still being drawn, untouched by the pan
+    assert not drawing.document.layers[0].objects
+
+
+def test_each_tool_has_a_key_and_says_so(drawing):
+    from PySide6.QtTest import QTest
+
+    actions = {name: action for action, name in drawing._tool_actions}
+    keys = [action.shortcut().toString() for action in actions.values()]
+    assert all(keys) and len(set(keys)) == len(keys)  # every tool has one, and no two share it
+    assert "(R)" in actions["rect"].toolTip()
+
+    drawing.canvas.setFocus()
+    QTest.keyClick(drawing.canvas, Qt.Key.Key_R)
+    assert drawing.canvas.tool.name == "rect" and actions["rect"].isChecked()
+    QTest.keyClick(drawing.canvas, Qt.Key.Key_V)
+    assert drawing.canvas.tool.name == "select"
+
+
+def test_typing_in_a_field_does_not_switch_tools(app, drawing, font_path):
+    from PySide6.QtTest import QTest
+
+    from pyrograph.document import TextObject
+
+    text = TextObject(name="t", text="Hi", font_path=font_path)
+    drawing.apply(AddObject(0, text))
+    drawing.canvas.set_selection([text.id])
+    field = drawing.properties.text
+    field.setFocus()
+    field.selectAll()
+    QTest.keyClicks(field, "rEv")
+    assert field.text() == "rEv"
+    assert drawing.canvas.tool.name == "select"
+
+    box = drawing.properties.size  # a number box takes no letters, but must not pass them on either
+    box.setFocus()
+    QTest.keyClicks(box, "rl")
+    assert drawing.canvas.tool.name == "select"
+
+
+# ---------------------------------------------------------------------- raster or vector
+
+
+def test_a_layer_says_how_it_will_burn_and_can_be_forced_to_raster(window):
+    from pyrograph.devices import LP5
+
+    window.layers.set_machine(LP5)
+    window.layers.add_layer()  # empty: traced
+    panel = window.layers
+    assert panel.tree.topLevelItem(1).text(0).endswith("· vector")
+    assert panel.mode.text().startswith("Vector")
+    assert panel._form.isRowVisible(panel.hatch) and not panel._form.isRowVisible(panel.line_width)
+
+    panel.force_raster.setChecked(True)
+    assert window.document.layers[1].params.force_raster
+    assert panel.tree.topLevelItem(1).text(0).endswith("· raster")
+    assert panel.mode.text() == "Raster: switched on below"
+    assert panel._form.isRowVisible(panel.line_width) and not panel._form.isRowVisible(panel.hatch)
+    window.undo()
+    assert not window.document.layers[1].params.force_raster
+
+
+def test_a_layer_with_an_image_is_raster_and_says_why(window):
+    from pyrograph.devices import LP5
+
+    window.layers.set_machine(LP5)  # the fixture's layer holds a bitmap
+    assert window.layers.mode.text() == "Raster: the layer holds an image"
+
+
+def test_a_raster_only_machine_hides_the_switch(window):
+    from pyrograph.devices import LP2
+
+    window.layers.set_machine(LP2)
+    assert not window.layers._form.isRowVisible(window.layers.force_raster)
+    assert window.layers.mode.text() == "Raster: vector engraving is not supported on the LaserPecker 2 yet"
+    assert "cannot send vector jobs to the LaserPecker 2 yet" in window.layers.mode.toolTip()
+
+
+# ---------------------------------------------------------------------- laser alignment
+
+
+def test_each_laser_is_shifted_by_its_own_offset(app):
+    from pyrograph.devices import LaserPeckerDevice
+    from pyrograph.gui.device import DeviceWorker
+
+    worker = DeviceWorker()
+    worker.device = LaserPeckerDevice.mock(sw_version=800)
+    worker.set_laser_offsets({1064: (-0.2, 0.1)})  # IR lands 0.2 mm left and 0.1 mm low
+    square = Path.rect(60, 80, 5, 5)
+    document = Document(
+        layers=[
+            Layer(name="blue", params=LaserParams(laser_nm=450), objects=[PathObject(path=square)]),
+            Layer(name="ir", params=LaserParams(laser_nm=1064), objects=[PathObject(path=square)]),
+        ],
+    )
+    worker.engrave(document, "test")
+    blue, ir = (upload[64:].decode() for upload in worker.device.driver.transport.uploads)
+    assert "G0 X60.000 Y80.000" in blue  # the framing laser is the reference: untouched
+    assert "G0 X60.200 Y79.900" in ir  # shifted the other way, to cancel the offset
+
+
+def test_the_alignment_is_kept_per_machine(app):
+    from pyrograph.devices import LP2, LP5
+    from pyrograph.gui import settings as gui_settings
+
+    panel = DevicePanel()
+    try:
+        sent: list[dict] = []
+        panel.laser_offsets_changed.connect(sent.append)
+        panel._opened(LP5)
+        panel._identified("LP5-TEST1")
+        assert not panel.alignment_box.isHidden()
+        assert sent[-1] == {1064: (0.0, 0.0)}  # nothing measured yet
+
+        x, y = panel._offset_fields[1064]
+        x.setValue(-0.2)
+        assert gui_settings.laser_offset("LP5-TEST1", 1064) == (-0.2, 0.0)
+        assert sent[-1] == {1064: (-0.2, 0.0)}
+
+        panel._identified("LP5-OTHER")  # another unit starts from zero
+        assert panel._offset_fields[1064][0].value() == 0.0
+        panel._identified("LP5-TEST1")  # and the first one is remembered
+        assert panel._offset_fields[1064][0].value() == pytest.approx(-0.2)
+
+        panel._opened(LP2)
+        panel._identified("LaserPecker 2")  # one laser: nothing to align
+        assert panel.alignment_box.isHidden()
+    finally:
+        panel.shutdown()
+
+
+# ---------------------------------------------------------------------- combining shapes
+
+
+def test_combining_from_the_menu_replaces_the_selection_with_one_shape(window):
+    from pyrograph.document.boolean import Operation
+
+    rect = window.document.layers[0].objects[0]
+    other = PathObject(path=Path.rect(25, 15, 30, 20), fill=True)
+    window.apply(AddObject(0, other))
+    window.canvas.set_selection([rect.id])
+    assert not window.combine_actions[Operation.UNION].isEnabled()  # one shape is not enough
+    window.canvas.set_selection([rect.id, other.id])
+    assert window.combine_actions[Operation.UNION].isEnabled()
+
+    window.combine_actions[Operation.UNION].trigger()
+    shapes = [obj for obj in window.document.objects() if isinstance(obj, PathObject)]
+    assert len(shapes) == 1 and window.canvas.selection == [shapes[0].id]
+    window.undo()
+    assert rect.id in [obj.id for obj in window.document.objects()]
+
+
+def test_shift_clicking_away_the_last_selected_shape_starts_no_drag(drawing):
+    """Shift-click on the only selected shape deselects it; dragging on from there has nothing to move.
+    It used to go into move mode anyway and fail on every mouse move until the button came up."""
+    rect = PathObject(path=Path.rect(20, 20, 30, 20), fill=True)
+    drawing.apply(AddObject(0, rect))
+    drawing.canvas.set_tool(SelectTool())
+    drawing.canvas.set_selection([rect.id])
+    before = rect.bounds()
+
+    errors: list[BaseException] = []
+    hook, sys.excepthook = sys.excepthook, lambda kind, value, trace: errors.append(value)
+    try:
+        _drag(drawing.canvas, (30, 30), (40, 35), Qt.KeyboardModifier.ShiftModifier)
+    finally:
+        sys.excepthook = hook
+    assert not errors, errors
+    assert drawing.canvas.selection == []
+    assert rect.bounds() == before
+
+
+# ---------------------------------------------------------------------- speed and depth
+
+
+def test_on_a_vector_layer_a_set_speed_greys_out_depth(window):
+    from pyrograph.devices import LP5
+
+    window.layers.set_machine(LP5)
+    window.layers.add_layer()  # empty, so a vector layer
+    panel = window.layers
+    assert panel.speed.text() == "from depth"
+    assert panel.depth.isEnabled()
+    panel.depth.setValue(10)
+    assert panel.depth_hint.text() == "≈ 3457 mm/s"  # the LP5's own curve
+
+    panel.depth.setValue(100)
+    assert panel.depth_hint.text() == "≈ 0.46 mm/s"  # slow, but not zero
+    panel._apply_params()  # what the settle timer does half a second later
+
+    panel.speed.setValue(200)
+    panel._apply_params()
+    assert panel.depth.isHidden()  # no stale value left on show
+    assert panel.depth_hint.text() == "not used: the speed is set"
+    assert window.document.layers[1].params.depth == 100  # kept for when the speed goes back to 0
+    panel.speed.setValue(0)
+    assert not panel.depth.isHidden() and panel.depth.value() == 100
+    assert "Set it to 0" in panel.speed.toolTip()
+
+
+def test_on_an_lp5_raster_layer_speed_is_not_offered(window):
+    from pyrograph.devices import LP2, LP5
+
+    window.layers.set_machine(LP5)  # the fixture's layer holds a bitmap: raster
+    panel = window.layers
+    assert not panel._form.isRowVisible(panel.speed)
+    assert panel.depth.isEnabled() and "dot" in panel.depth.toolTip()
+
+    window.layers.set_machine(LP2)  # its firmware does not read the speed either (3.16, checked)
+    assert not panel._form.isRowVisible(panel.speed)
+    assert "depth × 20 µs" in panel.depth.toolTip()
+
+
+def test_the_lp5_curve_covers_every_depth():
+    from laserpecker.models import LP5
+
+    curve = LP5.depth_speed_mm_s
+    assert len(curve) == 100
+    assert curve[0] == pytest.approx(9949.69) and curve[9] == pytest.approx(3457.31)
+    assert all(a > b for a, b in zip(curve, curve[1:]))  # deeper is always slower
+
+
+def test_speed_and_depth_tooltips_give_their_ranges(window):
+    from pyrograph.devices import LP5
+
+    window.layers.set_machine(LP5)
+    window.layers.add_layer()  # vector
+    panel = window.layers
+    assert "Range 0–10 000 mm/s" in panel.speed.toolTip()
+    assert "Range 1–100" in panel.depth.toolTip()
+    assert "9950 mm/s at 1 down to 0.46 mm/s at 100" in panel.depth.toolTip()
+
+    panel.select_layer(0)  # the fixture's bitmap layer: raster
+    assert "20 µs to 2 ms" in panel.depth.toolTip()
+
+
+# ---------------------------------------------------------------------- passes in the progress bar
+
+
+def test_progress_names_the_pass_and_covers_the_whole_layer():
+    from pyrograph.devices import DeviceState, DeviceStatus
+    from pyrograph.gui.device import job_progress
+
+    def running(rate, current):
+        return DeviceStatus(DeviceState.RUNNING, progress=rate, current_pass=current)
+
+    assert job_progress("Logo", 3, running(52, 1)) == ("engraving Logo, pass 1 of 3", 17)
+    assert job_progress("Logo", 3, running(40, 2)) == ("engraving Logo, pass 2 of 3", 46)
+    assert job_progress("Logo", 3, running(98, 3)) == ("engraving Logo, pass 3 of 3", 99)
+    assert job_progress("Logo", 1, running(40, 1)) == ("engraving Logo", 40)  # one pass: nothing to count
+    # Right after a start the LP5 repeats the previous job's numbers once (measured: pass 20 at 99 %).
+    assert job_progress("Logo", 3, running(99, 20)) == ("engraving Logo", 0)
+    assert job_progress("Logo", 3, running(40, None)) == ("engraving Logo", 40)  # a machine that does not say
+
+
+def test_without_a_percentage_the_label_says_the_pass_and_the_time():
+    from pyrograph.devices import DeviceState, DeviceStatus
+    from pyrograph.gui.device import UNKNOWN, job_progress
+
+    vector = DeviceStatus(DeviceState.RUNNING, progress=None, current_pass=2)
+    assert job_progress("Logo", 3, vector, 75.4) == ("engraving Logo, pass 2 of 3 — 1:15", UNKNOWN)
+    assert job_progress("Logo", 1, vector, 5) == ("engraving Logo — 0:05", UNKNOWN)
+    stale = DeviceStatus(DeviceState.RUNNING, progress=None, current_pass=20)
+    assert job_progress("Logo", 3, stale, 0) == ("engraving Logo — 0:00", UNKNOWN)
+    assert job_progress("Logo", 3, vector) == ("engraving Logo, pass 2 of 3", UNKNOWN)
+
+
+def test_a_three_pass_job_counts_its_passes_and_the_bar_only_goes_up(app, png_bytes):
+    from pyrograph.devices import LaserPeckerDevice
+    from pyrograph.gui.device import DeviceWorker
+
+    worker = DeviceWorker()
+    worker.device = LaserPeckerDevice.mock(sw_version=800)
+    seen: list[tuple[str, int]] = []
+    worker.progress.connect(lambda label, percent: seen.append((label, percent)))
+    document = Document(
+        layers=[
+            Layer(
+                name="logo",
+                params=LaserParams(passes=3),
+                objects=[ImageObject(data=png_bytes, width_mm=5.0, height_mm=5.0)],
+            )
+        ]
+    )
+    worker.engrave(document, "test")
+    burning = [(label, percent) for label, percent in seen if label.startswith("engraving")]
+    labels = {label for label, _ in burning}
+    assert {"engraving logo, pass 1 of 3", "engraving logo, pass 2 of 3", "engraving logo, pass 3 of 3"} <= labels
+    percents = [percent for _, percent in burning]
+    assert percents == sorted(percents), percents
+
+
+@pytest.mark.parametrize("start", ["fitted", "zoomed in"])
+def test_the_wheel_zooms_around_the_pointer(app, drawing, start):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QWheelEvent
+
+    view = drawing.canvas
+    view.fit()
+    if start == "zoomed in":
+        view.scale(4, 4)
+    app.processEvents()
+    before_scale = view.transform().m11()
+    at = QPoint(view.viewport().width() // 3, view.viewport().height() // 3)
+    under = view.mapToScene(at)
+    for _ in range(3):
+        event = QWheelEvent(
+            QPointF(at), QPointF(view.viewport().mapToGlobal(at)), QPoint(), QPoint(0, 120),
+            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False,
+        )
+        view.wheelEvent(event)
+    after = view.mapToScene(at)
+    assert view.transform().m11() > before_scale * 1.5  # it did zoom
+    assert (after.x(), after.y()) == pytest.approx((under.x(), under.y()), abs=0.5)
+
+
+def _flaky_error(transport, bad_polls):
+    """Make the transport report error 1 on the given status polls only (counting from 0)."""
+    original = transport._status
+    count = {"n": 0}
+
+    def status():
+        transport.error = 1 if count["n"] in bad_polls else 0
+        count["n"] += 1
+        return original()
+
+    transport._status = status
+
+
+def test_a_stale_error_for_one_poll_does_not_refuse_the_job(app, png_bytes):
+    """An LP5 can report error 1 for a poll right after a frame or a job; asking again must clear it."""
+    from pyrograph.devices import LaserPeckerDevice
+    from pyrograph.gui.device import DeviceWorker
+
+    worker = DeviceWorker()
+    worker.device = LaserPeckerDevice.mock(sw_version=800)
+    _flaky_error(worker.device.driver.transport, bad_polls={0})
+    said: list[str] = []
+    worker.failed.connect(said.append)
+    document = Document(layers=[Layer(objects=[ImageObject(data=png_bytes, width_mm=10.0, height_mm=10.0)])])
+    worker.engrave(document, "test")
+    assert not said, said
+    assert worker.device.driver.transport.uploads, "the job was refused"
+
+
+def test_a_stale_error_for_one_poll_mid_job_does_not_abort_it(app, png_bytes):
+    from laserpecker.protocol import Func
+
+    from pyrograph.devices import LaserPeckerDevice
+    from pyrograph.gui.device import DeviceWorker
+
+    worker = DeviceWorker()
+    worker.device = LaserPeckerDevice.mock(sw_version=800)
+    transport = worker.device.driver.transport
+    _flaky_error(transport, bad_polls={2})
+    said: list[str] = []
+    worker.failed.connect(said.append)
+    document = Document(layers=[Layer(objects=[ImageObject(data=png_bytes, width_mm=10.0, height_mm=10.0)])])
+    worker.engrave(document, "test")
+    assert not said, said
+    assert Func.STOP not in [frame[3] for frame in transport.commands[-3:]], "the job was aborted"
+
+
+def test_a_job_the_machine_refuses_is_stopped_and_reported(app, png_bytes):
+    """Error 1 that holds: the LP5 holds the job without burning; the worker must stop it and say why."""
+    from laserpecker.protocol import Func
+
+    from pyrograph.devices import LaserPeckerDevice
+    from pyrograph.gui.device import DeviceWorker
+
+    worker = DeviceWorker()
+    worker.device = LaserPeckerDevice.mock(sw_version=800)
+    transport = worker.device.driver.transport
+    transport.holds_unsafe_jobs = True
+    original = transport._status
+
+    def guard_opens_after_the_start_check():
+        reply = original()
+        transport.error = 1  # the check saw it shut; it is open by the time the job starts
+        return reply
+
+    transport._status = guard_opens_after_the_start_check
+    said: list[str] = []
+    worker.failed.connect(said.append)
+    document = Document(layers=[Layer(objects=[ImageObject(data=png_bytes, width_mm=10.0, height_mm=10.0)])])
+    worker.engrave(document, "test")
+    assert any("Engraving stopped" in text for text in said), said
+    assert Func.STOP in [frame[3] for frame in transport.commands[-3:]]
+
+
+def test_the_pause_button_follows_a_job_the_machine_holds(app):
+    from pyrograph.devices import DeviceState, DeviceStatus
+    from pyrograph.gui.device import DevicePanel
+
+    panel = DevicePanel()
+    panel._busy = True
+    panel._show_status(DeviceStatus(DeviceState.PAUSED))
+    assert panel.pause_button.isChecked(), "held by the machine, but Pause still offered"
+    panel._show_status(DeviceStatus(DeviceState.RUNNING))
+    assert not panel.pause_button.isChecked()
+    panel.shutdown()
+
+
+def _square(x, y, size):
+    from pyrograph.document import Path, PathObject
+
+    return PathObject(path=Path.rect(x, y, size, size))
+
+
+def test_framing_outside_the_safe_zone_says_so_but_still_frames(app):
+    """LDS' note when a frame leaves the optimal area: a word in passing, not a refusal."""
+    from pyrograph.devices import LP5
+    from pyrograph.gui.device import OUTSIDE_SAFE_ZONE, DevicePanel
+
+    panel = DevicePanel()
+    panel._profile = LP5
+    notes: list[str] = []
+    frames: list = []
+    panel.notice.connect(notes.append)
+    panel.frame_requested.connect(lambda bounds, power: frames.append(bounds))
+    corner = Document(layers=[Layer(objects=[_square(21, 1, 5)])])
+    panel.set_document(corner)
+    panel.frame()
+    assert notes == [OUTSIDE_SAFE_ZONE] and len(frames) == 1
+    centre = Document(layers=[Layer(objects=[_square(78, 78, 5)])])
+    panel.set_document(centre)
+    panel.frame()
+    assert notes == [OUTSIDE_SAFE_ZONE] and len(frames) == 2, "the centre is fine"
+    panel.shutdown()
+
+
+def test_the_abort_button_reaches_the_worker(app):
+    """It used to raise "native Qt signal instance 'abort_requested' is not callable" and abort nothing."""
+    panel = DevicePanel()
+    heard: list[bool] = []
+    panel.abort_requested.connect(lambda: heard.append(True))
+    panel.abort_button.setEnabled(True)
+    panel.abort_button.click()
+    assert heard == [True]
+    panel.shutdown()
+
+def test_closing_the_device_mid_job_stops_the_engraver(app):
+    """The program is closing while a job burns: the job must not carry on with nobody to stop it."""
+    from laserpecker.protocol import Func
+
+    from pyrograph.devices import LaserPeckerDevice
+    from pyrograph.gui.device import DeviceWorker
+
+    worker = DeviceWorker()
+    worker.device = LaserPeckerDevice.mock(sw_version=800)
+    transport = worker.device.driver.transport
+    worker._busy = True
+    worker.close_device()
+    assert Func.STOP in [frame[3] for frame in transport.commands]
+    assert worker._stop, "the wait loop must end too"
+
+
+def test_only_a_usb_connection_gets_a_watchdog(app):
+    from pyrograph.devices import LaserPeckerDevice
+    from pyrograph.gui.device import DeviceWorker
+
+    worker = DeviceWorker()
+    worker._arm_watchdog(LaserPeckerDevice.mock(sw_version=800))
+    assert worker._watchdog is None, "the demo device has no port to reopen"
+
+
+def test_quitting_during_a_job_asks_first(window, monkeypatch):
+    asked: list[str] = []
+
+    def answer(_parent, _title, text, *rest):
+        asked.append(text)
+        return QMessageBox.StandardButton.No
+
+    monkeypatch.setattr(QMessageBox, "question", answer)
+    window.device._busy = True
+    from PySide6.QtGui import QCloseEvent
+
+    event = QCloseEvent()
+    window.closeEvent(event)
+    assert asked and "job is running" in asked[0]
+    assert not event.isAccepted(), "said no, but the window closed anyway"
+    window.device._busy = False

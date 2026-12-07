@@ -13,10 +13,12 @@ from the GUI thread.
 from __future__ import annotations
 
 import copy
+import time
 
 from PySide6.QtCore import QCoreApplication, QObject, QThread, QTimer, Signal, Slot
 from PySide6.QtWidgets import (
     QComboBox,
+    QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -44,8 +46,21 @@ WAIT_STEP_MS = 200
 START_TIMEOUT_MS = 5000
 """How long a device may take to report itself running after it has been handed a job."""
 
+BLOCK_CONFIRMATIONS = 3
+"""How many replies in a row must say a job is blocked before it is refused or stopped.
+
+An LP5 reports a stale error 1 for a poll or two right after a frame or a job (measured), and a block
+read from one of those would refuse or kill a job for nothing. The machine itself refuses to start a job
+while error 1 holds, so a short wait here costs no safety."""
+
+BLOCK_RECHECK_MS = 400
+"""The pause between those replies when a job is about to start."""
+
 _ACTIVE = (DeviceState.RUNNING, DeviceState.PAUSED)
 """States that mean the job is not over — a paused machine has not finished, it is waiting."""
+
+OUTSIDE_SAFE_ZONE = "Out of the optimal laser engraving area — the beam may not reach the bed in the corners"
+"""Said when a frame's corners leave the machine's safe zone; LDS' words, plus why it matters."""
 
 UNKNOWN = -1
 """Percentage stand-in for a device that cannot say how far it has come; drawn as a busy bar."""
@@ -73,6 +88,33 @@ _COLOUR = {
 }
 
 
+def job_progress(label: str, passes: int, state: DeviceStatus, elapsed_s: float | None = None) -> tuple[str, int]:
+    """The progress bar's label and percentage for a layer burning ``passes`` times.
+
+    A machine that says which pass is running gets "pass 2 of 3" in the label, and the bar covers the
+    whole layer rather than restarting at every pass: (pass − 1 + that pass's percentage) ÷ passes. A pass
+    number outside 1..passes is ignored; an LP5 repeats the previous job's once right after the start.
+
+    Where the machine has no percentage the bar is a busy one, and the label says what is known instead:
+    the pass, where the machine says, and how long the layer has been burning (``elapsed_s``).
+    """
+    current = state.current_pass
+    if state.progress is None:
+        text = f"engraving {label}"
+        if passes > 1 and current is not None and 1 <= current <= passes:
+            text += f", pass {current} of {passes}"
+        if elapsed_s is not None:
+            minutes, seconds = divmod(int(elapsed_s), 60)
+            text += f" — {minutes}:{seconds:02d}"
+        return text, UNKNOWN
+    if current is not None and current > passes:
+        return f"engraving {label}", 0  # the previous job's numbers, repeated once after the start
+    if passes > 1 and current is not None and current >= 1:
+        overall = ((current - 1) * 100 + min(state.progress, 100)) // passes
+        return f"engraving {label}, pass {current} of {passes}", overall
+    return f"engraving {label}", state.progress
+
+
 class DeviceWorker(QObject):
     """The driver, one thread away from the GUI. Every slot here blocks and that is fine."""
 
@@ -97,6 +139,9 @@ class DeviceWorker(QObject):
     """Result of a Bluetooth scan: ``(address, name)`` pairs, possibly empty."""
 
     free_mode_found = Signal()
+
+    identified = Signal(str)
+    """Which unit just connected (:attr:`LaserDevice.identity`), for the settings kept per machine."""
     """The engraver just connected is in free mode, which PyroGraph does not support."""
 
     def __init__(self) -> None:
@@ -106,8 +151,13 @@ class DeviceWorker(QObject):
         self._busy = False
         self._stop = False
         self._framing = False
+        self._watchdog = None
+        """Stops the engraver if this program dies while connected over USB (:mod:`laserpecker.watchdog`)."""
         self._traced = False
         """Whether the device has reported itself running since framing started — see :meth:`_poll`."""
+        self.laser_offsets: dict[int, tuple[float, float]] = {}
+        """Where each laser lands relative to the framing one, by wavelength, in mm. A job is shifted by
+        the opposite, so it burns where the frame showed it."""
 
     @Slot()
     def start(self) -> None:
@@ -123,12 +173,18 @@ class DeviceWorker(QObject):
         except Exception as error:  # a driver mishap must not take the window down with it
             self.failed.emit(str(error))
             return
+        self._arm_watchdog(self.device)
         self._warn_if_guessed(self.device)
         self.opened.emit(self.device.profile)
+        self.identified.emit(getattr(self.device, "identity", "") or self.device.profile.name)
         if isinstance(self.device, LaserPeckerDevice) and self.device.free_mode:
             self.free_mode_found.emit()
         self._poll()
         self._timer.start()
+
+    @Slot(object)
+    def set_laser_offsets(self, offsets: dict) -> None:
+        self.laser_offsets = dict(offsets)
 
     @Slot()
     def leave_free_mode(self) -> None:
@@ -146,10 +202,17 @@ class DeviceWorker(QObject):
         """Ask the device whether a job may start right now; the reason if not, empty if it may.
 
         Asked again at the moment of starting, not taken from the last poll: a guard opened a second ago
-        must stop the job, and the button the user pressed was enabled before that.
+        must stop the job, and the button the user pressed was enabled before that. A block is asked about
+        a few times before it counts: an LP5 can report a stale error 1 for a poll or two right after a
+        frame or a job, with the guard shut and the fan in (measured).
         """
-        status = self.device.status()
-        self.status.emit(status)
+        for attempt in range(BLOCK_CONFIRMATIONS):
+            if attempt:
+                QThread.msleep(BLOCK_RECHECK_MS)
+            status = self.device.status()
+            self.status.emit(status)
+            if not status.blocked:
+                return ""
         return status.blocked
 
     def _warn_if_guessed(self, device: LaserDevice) -> None:
@@ -212,19 +275,47 @@ class DeviceWorker(QObject):
     def close_device(self) -> None:
         if self._timer is not None:
             self._timer.stop()
+        stopped = True
         if self.device is not None:
             try:
-                # Closing the port does not stop the machine: it would keep tracing the outline with
-                # nobody left to tell it otherwise.
+                # Closing the port does not stop the machine: it would keep burning a job, or tracing the
+                # outline, with nobody left to tell it otherwise. Reached mid-job only when the program
+                # is closing (the panel keeps Disconnect off while a job runs).
+                if self._busy:
+                    self._stop = True
+                    self.device.abort()
                 self.device.stop_frame()
                 self.device.close()
             except Exception:
                 # A link that has already gone cannot be closed cleanly, and saying so twice — once for
                 # what broke it, once for the tidying up — tells the user nothing new.
-                pass
+                stopped = False
             self.device = None
+        if stopped:
+            self._disarm_watchdog()
+        # Otherwise the watchdog stays armed: if the stop didn't get through, it sends one as the program
+        # exits.
         self._set_framing(False)
         self.closed.emit()
+
+    def _arm_watchdog(self, device) -> None:
+        """Start a watchdog for a USB connection, so a crash or a kill still stops the engraver."""
+        from laserpecker.transport import SerialTransport
+        from laserpecker.watchdog import Watchdog
+
+        self._disarm_watchdog()
+        transport = getattr(getattr(device, "driver", None), "transport", None)
+        if not isinstance(transport, SerialTransport):
+            return  # Bluetooth can't be reopened by another process; the demo device needs nothing
+        try:
+            self._watchdog = Watchdog(transport.port)
+        except OSError as error:
+            self.warned.emit(f"Could not start the watchdog that stops the engraver if PyroGraph crashes: {error}")
+
+    def _disarm_watchdog(self) -> None:
+        if self._watchdog is not None:
+            self._watchdog.disarm()
+            self._watchdog = None
 
     @Slot(object, int)
     def frame(self, bounds, power: int) -> None:
@@ -285,6 +376,9 @@ class DeviceWorker(QObject):
                 job = self._build_job(document, index)
                 if job is None:
                     continue
+                dx, dy = self.laser_offsets.get(layer.params.laser_nm, (0.0, 0.0))
+                if dx or dy:
+                    job = job.shifted(-dx, -dy)
                 if getattr(job, "skipped", None):
                     # Burning less than the document shows, without saying so, is the one outcome nobody
                     # can check afterwards — the workpiece looks finished either way.
@@ -300,7 +394,7 @@ class DeviceWorker(QObject):
                 if not self.device.profile.streams:
                     # A machine that streams has already finished by the time run() returns; waiting for
                     # it to report itself running would only burn the start timeout once per layer.
-                    self._wait(layer.name)
+                    self._wait(layer.name, layer.params.passes)
         except Exception as error:
             self.failed.emit(str(error))
         finally:
@@ -309,16 +403,12 @@ class DeviceWorker(QObject):
             self.progress.emit("", 0)
 
     def _build_job(self, document: Document, index: int):
-        """A raster or a set of outlines, depending on what the attached machine runs.
-
-        Neither is derived from the other: an LP2's native format is the bitmap, a galvo has no bitmap
-        format at all. The profile decides, so the panel never learns which machine is attached.
-        """
-        if self.device.profile.raster:
+        """A raster or a set of outlines, depending on the layer and what the attached machine runs."""
+        if self.device.profile.runs_raster(document.layers[index]):
             return build_raster_job(document, index)
         return build_vector_job(document, index)
 
-    def _wait(self, label: str) -> None:
+    def _wait(self, label: str, passes: int = 1) -> None:
         """Poll until the device stops running, letting queued pause/abort calls through in between.
 
         A machine that has just been handed a job still reports itself idle for a moment, so the first
@@ -330,17 +420,22 @@ class DeviceWorker(QObject):
         """
         started = False
         waited_ms = 0
+        blocked_polls = 0
+        began = time.monotonic()
         while not self._stop:
             state = self.device.status()
             self.status.emit(state)
+            blocked_polls = blocked_polls + 1 if state.blocked else 0
             if state.state is DeviceState.ASLEEP:
                 # Put to sleep mid-job: it ignores commands now, an abort included, and the job did not
                 # finish. Say so rather than letting the wait read it as done.
                 self._stop = True
                 self.failed.emit(f"Engraving interrupted: the machine is {state.message or 'asleep'}")
                 return
-            if state.blocked:
+            if blocked_polls >= BLOCK_CONFIRMATIONS:
                 # The guard opened mid-job, say. Whatever the machine does on its own, the job ends here.
+                # An LP5 holds a job it refuses (paused, nothing burns) and never resumes it by itself, so
+                # stopping is also what clears that.
                 self._stop = True
                 self.device.abort()
                 self.failed.emit(f"Engraving stopped: {state.blocked}")
@@ -349,7 +444,7 @@ class DeviceWorker(QObject):
                 started = True
             elif started or waited_ms >= START_TIMEOUT_MS:
                 return
-            self.progress.emit(f"engraving {label}", UNKNOWN if state.progress is None else state.progress)
+            self.progress.emit(*job_progress(label, passes, state, time.monotonic() - began))
             QCoreApplication.processEvents()
             QThread.msleep(WAIT_STEP_MS)
             waited_ms += WAIT_STEP_MS
@@ -411,6 +506,13 @@ class DevicePanel(QWidget):
 
     leave_free_mode_requested = Signal()
 
+    notice = Signal(str)
+    """Something worth a passing word that needs no answer, like LDS' toasts: the window shows it in its
+    status bar."""
+
+    laser_offsets_changed = Signal(object)
+    """The alignment of the lasers was loaded or edited: ``{wavelength: (dx, dy)}`` in mm."""
+
     def __init__(self) -> None:
         super().__init__()
         self._document: Document | None = None
@@ -459,7 +561,10 @@ class DevicePanel(QWidget):
         self.engrave_button = QPushButton("Engrave", clicked=self.engrave)
         self.pause_button = QPushButton("Pause", checkable=True)
         self.pause_button.toggled.connect(self.pause_requested)
-        self.abort_button = QPushButton("Abort", clicked=self.abort_requested)
+        self.abort_button = QPushButton("Abort")
+        # Connected, not passed as clicked=: PySide calls whatever clicked= is given, and a signal can't be
+        # called, so the button raised a TypeError and the abort never left the panel.
+        self.abort_button.clicked.connect(lambda: self.abort_requested.emit())
         self.progress = QProgressBar(textVisible=True)
         self.progress.setFormat("%p%")
         self.progress.hide()
@@ -502,9 +607,19 @@ class DevicePanel(QWidget):
         job_box = QGroupBox("Job")
         job_box.setLayout(job)
 
+        # Laser alignment: only for a machine with more than one laser, filled in once it is known.
+        self._identity = ""
+        self._profile: DeviceProfile | None = None
+        self._offset_fields: dict[int, tuple[QDoubleSpinBox, QDoubleSpinBox]] = {}
+        self._alignment_form = QFormLayout()
+        self.alignment_box = QGroupBox("Laser alignment")
+        self.alignment_box.setLayout(self._alignment_form)
+        self.alignment_box.hide()
+
         layout = QVBoxLayout(self)
         layout.addWidget(connection_box)
         layout.addWidget(job_box)
+        layout.addWidget(self.alignment_box)
         layout.addStretch(1)
 
         self._thread = QThread(self)
@@ -530,6 +645,8 @@ class DevicePanel(QWidget):
         self.worker.found.connect(self._found)
         self.worker.free_mode_found.connect(self._offer_safe_mode)
         self.leave_free_mode_requested.connect(self.worker.leave_free_mode)
+        self.worker.identified.connect(self._identified)
+        self.laser_offsets_changed.connect(self.worker.set_laser_offsets)
         self._thread.start()
         self._update_buttons()
 
@@ -541,8 +658,13 @@ class DevicePanel(QWidget):
     def set_document(self, document: Document) -> None:
         self._document = document
 
+    @property
+    def busy(self) -> bool:
+        """A job is being sent or burnt."""
+        return self._busy
+
     def shutdown(self) -> None:
-        """Stop the worker thread. The window calls this before it closes."""
+        """Stop the worker thread. The window calls this before it closes; a running job is stopped first."""
         self.watcher.stop()
         if self._connected:
             self.close_requested.emit()
@@ -675,6 +797,9 @@ class DevicePanel(QWidget):
         if bounds is None:
             QMessageBox.information(self, "Frame", "Nothing to frame — the document is empty.")
             return
+        if self._profile is not None and not self._profile.box_in_safe_zone(bounds):
+            # LDS' check and wording: a note, not a refusal — the frame still runs.
+            self.notice.emit(OUTSIDE_SAFE_ZONE)
         self.frame_requested.emit(bounds, 1)
 
     def stop_frame(self) -> None:
@@ -691,7 +816,66 @@ class DevicePanel(QWidget):
 
     # ------------------------------------------------------------------ worker replies
 
+    def _identified(self, identity: str) -> None:
+        """The connected unit has said who it is: offer its laser alignment, loaded from its settings.
+
+        Every laser but the first is measured against the first, because the first is the one that frames
+        (an LP5 frames in blue). A machine with one laser has nothing to align.
+        """
+        from .settings import laser_offset
+
+        self._identity = identity
+        while self._alignment_form.rowCount():
+            self._alignment_form.removeRow(0)
+        self._offset_fields = {}
+        lasers = self._profile.lasers if self._profile else ()
+        if len(lasers) < 2:
+            self.alignment_box.hide()
+            self.laser_offsets_changed.emit({})
+            return
+        reference = lasers[0]
+        note = QLabel(
+            f"Where each laser lands relative to the {reference.label} frame on {identity}, as the alignment "
+            "test reads it: right and down are positive. Jobs on that laser are shifted the other way."
+        )
+        note.setWordWrap(True)
+        note.setEnabled(False)  # a hint, drawn greyed out
+        self._alignment_form.addRow(note)
+        offsets = {}
+        for laser in lasers[1:]:
+            dx, dy = laser_offset(identity, laser.wavelength_nm)
+            offsets[laser.wavelength_nm] = (dx, dy)
+            fields = []
+            for axis, value in (("X", dx), ("Y", dy)):
+                box = QDoubleSpinBox(minimum=-5.0, maximum=5.0, decimals=2, singleStep=0.05, suffix=" mm")
+                box.setValue(value)
+                box.setToolTip(f"How far the {laser.label} spot lands from the {reference.label} one in {axis}")
+                box.valueChanged.connect(lambda _value, nm=laser.wavelength_nm: self._offset_edited(nm))
+                fields.append(box)
+            self._offset_fields[laser.wavelength_nm] = (fields[0], fields[1])
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            for axis, box in zip("XY", fields):
+                row.addWidget(QLabel(axis))
+                row.addWidget(box, 1)
+            holder = QWidget()
+            holder.setLayout(row)
+            self._alignment_form.addRow(laser.label, holder)
+        self.alignment_box.show()
+        self.laser_offsets_changed.emit(offsets)
+
+    def _offset_edited(self, wavelength_nm: int) -> None:
+        """Save an edited offset for this machine and hand the new set to the worker."""
+        from .settings import set_laser_offset
+
+        x, y = self._offset_fields[wavelength_nm]
+        set_laser_offset(self._identity, wavelength_nm, x.value(), y.value())
+        self.laser_offsets_changed.emit(
+            {nm: (bx.value(), by.value()) for nm, (bx, by) in self._offset_fields.items()}
+        )
+
     def _opened(self, profile: DeviceProfile) -> None:
+        self._profile = profile
         name = profile.name
         # The list names machine families; once connected the model is known, so say which one. The
         # combo is locked while connected, so the entry cannot be picked under its borrowed name.
@@ -707,6 +891,7 @@ class DevicePanel(QWidget):
         self.machine_opened.emit(profile)
 
     def _closed(self) -> None:
+        self.alignment_box.hide()
         for index in range(self.machine.count()):
             self.machine.setItemText(index, _MACHINES[self.machine.itemData(index)][0])
         self._connected = False
@@ -737,6 +922,13 @@ class DevicePanel(QWidget):
         if status.blocked != self._blocked or asleep != self._asleep:
             self._blocked, self._asleep = status.blocked, asleep
             self._update_buttons()
+        if self._busy and status.state in _ACTIVE:
+            # The toggle follows the machine, as LDS' does: a job can be held without anyone here pressing
+            # Pause — an LP5 holds one it refuses to start, and the machine has a pause button — and Resume must
+            # then be one press away, not two. Set without emitting, or it would send the state back.
+            self.pause_button.blockSignals(True)
+            self.pause_button.setChecked(status.state is DeviceState.PAUSED)
+            self.pause_button.blockSignals(False)
         if self._framing and status.state is not DeviceState.ERROR:
             # The panel names what was started; the device only ever knows it is "running" — and for the
             # first poll after the command, not even that. An error is the one thing worth interrupting

@@ -70,6 +70,29 @@ def remember_bed(area: Rect, best_area: Rect | None) -> None:
     )
 
 
+def _machine_key(identity: str) -> str:
+    """A settings group for one machine. Slashes would open subgroups, so they are replaced."""
+    return "machines/" + identity.replace("/", "_").replace("\\", "_")
+
+
+def laser_offset(identity: str, wavelength_nm: int) -> tuple[float, float]:
+    """Where this machine's ``wavelength_nm`` laser lands relative to the one it frames with, in mm.
+
+    Measured with the vernier test and entered by hand; zero until then. Kept per machine (by the name it
+    reports), because it is a property of one unit's optics, not of the model or the document.
+    """
+    stored = settings().value(f"{_machine_key(identity)}/laser_offset_{wavelength_nm}", "0,0", type=str)
+    try:
+        dx, dy = (float(value) for value in stored.split(","))
+    except ValueError:
+        return 0.0, 0.0
+    return dx, dy
+
+
+def set_laser_offset(identity: str, wavelength_nm: int, dx: float, dy: float) -> None:
+    settings().setValue(f"{_machine_key(identity)}/laser_offset_{wavelength_nm}", f"{dx:g},{dy:g}")
+
+
 def galvo_source() -> str:
     """Which laser is in the machine. Fiber and CO2 differ in how they are switched on and off."""
     return settings().value("galvo/source", "fiber", type=str)

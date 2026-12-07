@@ -8,7 +8,8 @@
   while the raw path is refused, that is a real lead instead of a guess.
 - **The stuck state.** Once the device refused all file transfers for hours; only a power cycle helped. Cause
   unknown, never reproduced. Preview, `w_state 255`, BLE sessions and transport switching were all ruled out.
-- **Line/fill format (`0x40`)** — 6 bytes per line, undecoded. Needed for vector engraving instead of raster.
+- **Line/fill format (`0x40`)** — 6 bytes per line, undecoded. The LP2's way to vector jobs; the LP5 uses
+  G-code files (`0x20`) instead.
 - **`w_state` semantics** beyond "1 while engraving, 255 after a job, 0 on a fresh boot".
 - **Settings write (`0x06`)** is implemented from the LDS code but never sent to a device. Untested.
 - **Focus / Z-axis (`0x02` state 6, 11)** untested — moves hardware, so test with care.
@@ -41,8 +42,16 @@
 - `MockTransport` answers only what the driver asks for; it is no firmware simulator.
 - Only LP2 and LP5 device data is present (`laserpecker.models`); LP3, LP4 and the rest of LDS' device table
   are not filled in.
-- LP5: whether the machine itself refuses to fire while it reports "not in a safe state" is untested.
-- LP5 vector jobs need the native `0x20` / `0x30` file formats, still undecoded (see the line/fill item above).
+- **Decode LDS' `0x30` point files and test them on an LP5 one day.** It is what LDS sends both an LP5 and an
+  LP2 (firmware 3.14+, `data_format_30`) for vectors; LDS' encoder is `svg_to_points_wasm` in the same
+  WebAssembly module as `svg2gcode`, so it can be run on test drawings, and both firmwares hold the
+  decoder. It would give the LP2 vectors too (its firmware has no G-code). The LP5 keeps `0x20` as default.
+- LP5 vector jobs go as G-code files (`0x20`), verified on the machine (2026-12-05). LDS itself sends
+  vectors to an LP5 as `0x30` point files (WebAssembly `svg_to_points_wasm`, undecoded) and uses `0x20`
+  for relief and metal cutting; `0x20` is the readable one. Not yet tried: the IR laser on a vector job,
+  hatched fills on the machine, large files.
+- The file-ID query lists no files on an LP5, before or after an acknowledged upload; on the LP2 it lists
+  them. Either the LP5 answers it differently or keeps no files.
 - **Material data, paper, 20 mm motif at 254 dpi:** power 15 / depth 30 leaves nothing at all; power 30 /
   depth 50 marks a filled area solidly, a 0.1 mm outline barely, a 0.3 mm outline clearly. No other
   material has been measured.
@@ -64,6 +73,10 @@
   difference to a butt cap is half a line width, and round is what keeps icon dots alive.
 - Filling uses the even-odd rule for every object; SVG's `fill-rule: nonzero` is not honoured. It differs
   only where a path overlaps itself.
+- **LP5 safe zone: the shape is LDS', unverified.** The canvas draws LDS' rounded rectangle and framing
+  outside it gives LDS' note, nothing more. Whether its corner curves keep the beam on the bed is still to
+  test (an LDS outline burn, laserpecker-lp5 `docs/test-plan.md`); a tighter shape or a refusal before
+  engraving may follow from that. Only the frame's four corners are checked, as in LDS.
 - **No spooler.** `LaserDevice.run()` blocks until the job is handed over and the caller polls
   `status()`. A queue with priorities (`docs/architecture.md`) is only worth building once the GUI
   needs to stay responsive.
@@ -88,7 +101,7 @@
   Fine while there is one setting each way, worth merging once there are more.
 - **A galvo cannot engrave a bitmap at all.** No dot-pattern output exists, so an image is skipped.
 - The LP2 still has no vector path — its line/fill command (`0x40`) is undecoded, so `paths=False` there.
-- `TextObject` needs a font file path; no lookup by family name, no kerning.
+- `TextObject` needs a font file path; no lookup by family name.
 - Everything else: editor, spooler.
 
 ## GUI (`pyrograph-gui`)
@@ -110,9 +123,15 @@
 - **Import replaces the document** instead of merging into the open one. Also drops the undo history.
 - Objects are drawn but not listed; there is no object tree next to the layer list, and an object's name
   is only visible in the file.
-- No layer management: layers cannot be added, renamed, reordered or deleted, and objects cannot be
-  moved between them, so `MoveObject` has no GUI at all.
-- No properties panel: an object's exact position and size can only be dragged, not typed in.
+- A shape entirely under a **filled** one cannot be clicked; it has to be band-selected. A modifier-click
+  that steps down through the stack would cover it (Alt is taken by most Linux window managers).
+- On a vector layer an outline is one pass, one spot wide, whatever its width says (the tooltip tells).
+  A real width would stroke the path into its band (Skia can) and fill that with passes along it.
+- Properties: no rotation angle field, and the size fields act on the bounding box, so resizing a rotated
+  object along one axis shears it (the same as the scale handles do).
+- Bold/italic only switch between font files that exist; the Weight slider and Slant cover the rest. A
+  variable font's other axes (width, optical size) are left at their defaults.
+- Text is one line; no line breaks, alignment or text on a path.
 - Frame runs at power 1, hard-coded, and always traces the whole document, never the selection.
 - No focus/Z control, no rotary UI, no device settings dialog — the declarative settings from
   `docs/architecture.md` are not built.

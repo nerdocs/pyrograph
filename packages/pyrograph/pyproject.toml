@@ -15,6 +15,8 @@ dependencies = [
     "fonttools>=4.50",
     "segno>=1.6",
     "python-barcode>=0.15",
+    "uharfbuzz>=0.57",
+    "skia-pathops>=0.8",
 ]
 
 [project.urls]

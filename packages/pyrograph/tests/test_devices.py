@@ -306,3 +306,99 @@ def test_a_motif_off_the_bed_is_named_with_the_machines_size():
     assert LP2.outside(Rect(80, 10, 50, 50)) == (
         "the motif (80, 10) – (130, 60) mm extends beyond the 100 × 100 mm bed of the LaserPecker 2; move it inside"
     )
+
+
+# ---------------------------------------------------------------------- vector jobs
+
+
+def _shapes_document(**params):
+    from pyrograph.document import Path, PathObject
+
+    return Document(
+        layers=[Layer(params=LaserParams(**params), objects=[PathObject(path=Path.rect(60, 80, 5, 5))])],
+    )
+
+
+def test_the_lp5_runs_vectors_and_the_lp2_does_not():
+    assert LP5.paths and LP5.raster
+    assert LP2.raster and not LP2.paths
+
+
+def test_a_layer_is_traced_unless_it_holds_an_image_or_is_forced_to_raster(png_bytes):
+    shapes = _shapes_document().layers[0]
+    assert not LP5.runs_raster(shapes)
+    assert LP2.runs_raster(shapes)  # no vector mode at all
+    shapes.params.force_raster = True
+    assert LP5.runs_raster(shapes)
+    image = Layer(objects=[ImageObject(data=png_bytes, width_mm=5.0, height_mm=5.0)])
+    assert LP5.runs_raster(image)
+
+
+def test_an_lp5_vector_job_goes_as_a_g_code_file_with_print_start():
+    from laserpecker.protocol import Func
+
+    from pyrograph.job import build_vector_job
+
+    device = LaserPeckerDevice(LaserPecker(_reporting_version(800)))
+    job = build_vector_job(_shapes_document(power=12, depth=40, laser_nm=1064, frequency_khz=30), 0)
+    device.run(job, name="square")
+
+    upload = device.driver.transport.uploads[-1]
+    assert upload[0] == 0x20
+    text = upload[64:].decode()
+    assert "G0 X60.000 Y80.000" in text and text.count("M03S255") == 1
+    start = [frame for frame in device.driver.transport.commands if frame[3] == Func.PRINT][-1]
+    data = start[4:]
+    assert (data[1], 101 - data[2]) == (12, 40)  # power and depth
+    assert int.from_bytes(data[7:9], "big") == 600  # nx: 60 mm at 254 dpi
+    assert (data[13], data[18]) == (1, 30)  # the IR laser at 30 kHz
+
+
+def test_a_vector_header_is_always_at_1k_whatever_the_layer_resolution():
+    """An 8K header made an LP5 run the passes without firing; the layer's raster resolution must not leak."""
+    import struct
+
+    from pyrograph.job import build_vector_job
+
+    device = LaserPeckerDevice(LaserPecker(_reporting_version(800)))
+    device.run(build_vector_job(_shapes_document(dpi=1270.0), 0))
+    header = device.driver.transport.uploads[-1][:64]
+    assert struct.unpack_from(">H", header, 17)[0] == 254
+    assert struct.unpack_from(">HH", header, 13) == (600, 800)  # 60 mm, 80 mm at 10 px/mm
+
+
+def test_a_vector_job_reports_its_pass_but_no_percentage():
+    """An LP5's percentage on a G-code file is its place in the file (87–93 % at once), not the burn."""
+    from pyrograph.job import build_vector_job
+
+    device = LaserPeckerDevice(LaserPecker(_reporting_version(800)))
+    device.run(build_vector_job(_shapes_document(passes=2), 0), name="square")
+    status = device.status()
+    assert status.state is DeviceState.RUNNING
+    assert status.progress is None and status.current_pass == 1
+
+
+def test_a_raster_after_a_vector_job_has_its_percentage_back(png_bytes):
+    from pyrograph.job import build_vector_job
+
+    device = LaserPeckerDevice(LaserPecker(_reporting_version(800)))
+    device.run(build_vector_job(_shapes_document(), 0), name="square")
+    device.abort()
+    device.run(_lp5_job(png_bytes))
+    assert device.status().progress is not None
+
+
+def test_the_lp5_safe_zone_is_lds_rounded_rectangle():
+    """Straight on the middle 60 % of each side of the best area, curved corners through (26, 8)."""
+    from pyrograph.document import Point
+
+    inside = [(80, 80), (20, 80), (140, 80), (80, 0), (80, 160), (44, 0), (116, 160), (26, 8), (20, 40)]
+    outside = [(19.9, 80), (25, 5), (20, 10), (140, 150), (135, 2), (10, 80)]
+    assert all(LP5.in_safe_zone(Point(*p)) for p in inside)
+    assert not any(LP5.in_safe_zone(Point(*p)) for p in outside)
+    assert LP2.safe_zone == () and LP2.in_safe_zone(Point(0, 0)), "no zone, nothing outside it"
+
+
+def test_a_box_is_in_the_safe_zone_only_if_all_four_corners_are():
+    assert LP5.box_in_safe_zone(Rect(60, 80, 5, 5))
+    assert not LP5.box_in_safe_zone(Rect(20, 0, 120, 160)), "the whole best area reaches the corners"

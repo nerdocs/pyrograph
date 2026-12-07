@@ -11,10 +11,13 @@ Two rules hold for every object here, and both are easy to violate later:
 from __future__ import annotations
 
 import copy
+import functools
+import math
 import uuid
 from dataclasses import dataclass, field
 
-from .geometry import Close, CubicTo, LineTo, MoveTo, Path, Point, Rect, Transform
+from .geometry import Path, Rect, Transform
+from .skia import SegmentPen, solid
 
 
 def new_id() -> str:
@@ -99,17 +102,81 @@ class ImageObject(DocumentObject):
         return Image.open(io.BytesIO(self.data))
 
 
+SYNTHETIC_EM_PER_WEIGHT = 0.055 / 300
+"""How much a synthetic weight step grows a glyph's outline, in em per weight unit.
+
+Measured on the 'l' of two families with real regular (400) and bold (700) files: the stem is 0.049 em
+wider in Liberation Sans and 0.063 em wider in Noto Sans. Taking the middle makes 700 on a regular file
+look about as heavy as the family's own bold.
+"""
+
+
+@dataclass(frozen=True)
+class FontWeights:
+    """What a font file says about weight: its own, and the range of its weight axis if it has one."""
+
+    own: float
+    """The weight the file draws at untouched: the axis default for a variable font, else OS/2's class."""
+
+    axis: tuple[float, float] | None = None
+    """``(lightest, heaviest)`` a variable font can draw for real, or ``None`` for a static font."""
+
+
+@functools.lru_cache(maxsize=64)
+def font_weights(font_path: str) -> FontWeights:
+    """The weights of a font file. Cached: it is asked on every redraw."""
+    from fontTools.ttLib import TTFont
+
+    font = TTFont(font_path, fontNumber=0, lazy=True)
+    try:
+        own = float(font["OS/2"].usWeightClass) if "OS/2" in font else 400.0
+        if "fvar" in font:
+            for axis in font["fvar"].axes:
+                if axis.axisTag == "wght":
+                    return FontWeights(own=axis.defaultValue, axis=(axis.minValue, axis.maxValue))
+        return FontWeights(own=own)
+    finally:
+        font.close()
+
+
+@functools.lru_cache(maxsize=64)
+def _hb_face(font_path: str):
+    import uharfbuzz as hb
+
+    return hb.Face(hb.Blob.from_file_path(font_path))
+
+
 @dataclass
 class TextObject(DocumentObject):
     """A line of text with a font file. Converts to a path on demand.
 
     ``font_path`` names a font file on disk; there is no lookup by family name, because that needs a font
     database and belongs to the GUI. The baseline sits at y = 0, the text starts at x = 0.
+
+    The text is laid out by HarfBuzz: kerning, ligatures and scripts that need shaping come out as the
+    font intends, and weight and slant can be set on any font (:attr:`weight`, :attr:`slant_deg`).
     """
 
     text: str = ""
     font_path: str = ""
     size_mm: float = 10.0
+
+    letter_spacing_mm: float = 0.0
+    """Extra room between neighbouring characters, on top of the font's own advance. Negative tightens."""
+
+    weight: float | None = None
+    """How heavy the text is drawn, on the usual 100 (thin) to 900 (black) scale. ``None`` draws the font
+    file as it is.
+
+    A variable font is drawn at that point of its own weight axis, which is the type designer's real
+    weight. Any other font is drawn synthetically: every outline grows or shrinks by
+    :data:`SYNTHETIC_EM_PER_WEIGHT` for each unit away from the file's own weight, so 700 on a regular
+    file is about as heavy as the family's bold. Synthetic weight makes the text a little taller or
+    shorter as well (about 0.3 mm on 10 mm text at 700 on a regular file): growing an outline grows it in every direction.
+    """
+
+    slant_deg: float = 0.0
+    """Synthetic slant, in degrees from upright; positive leans right. For a family without an italic."""
 
     fill: bool = True
     """Glyphs are areas, not outlines — engraving only their contour reads as a hollow font."""
@@ -119,49 +186,42 @@ class TextObject(DocumentObject):
 
     def to_path(self) -> Path:
         """Convert the text to glyph outlines, scaled so that one em equals ``size_mm``."""
-        from fontTools.pens.basePen import BasePen
-        from fontTools.ttLib import TTFont
+        import uharfbuzz as hb
 
         if not self.text:
             return Path()
 
-        font = TTFont(self.font_path, fontNumber=0, lazy=True)
-        glyph_set = font.getGlyphSet()
-        cmap = font.getBestCmap()
-        scale = self.size_mm / font["head"].unitsPerEm
+        face = _hb_face(self.font_path)
+        font = hb.Font(face)
+        if self.weight is not None:
+            weights = font_weights(self.font_path)
+            if weights.axis is not None:
+                low, high = weights.axis
+                font.set_variations({"wght": min(max(self.weight, low), high)})
+            else:
+                grow = (self.weight - weights.own) * SYNTHETIC_EM_PER_WEIGHT
+                if grow:
+                    # Vertically by half: a real bold thickens stems more than horizontal bars, and it
+                    # keeps its cap height, which full vertical growth would raise by the whole amount.
+                    # Not in place: the advance grows with the glyph, so letters keep their distance.
+                    font.synthetic_bold = (grow, grow / 2, False)
+        if self.slant_deg:
+            font.synthetic_slant = math.tan(math.radians(self.slant_deg))
 
-        class _PathPen(BasePen):
-            """Collects glyph outlines, flipping the font's y-up axis to the document's y-down one."""
+        buffer = hb.Buffer()
+        buffer.add_str(self.text)
+        buffer.guess_segment_properties()
+        hb.shape(font, buffer)
 
-            def __init__(self, glyphs, offset: float) -> None:
-                super().__init__(glyphs)
-                self.segments: list = []
-                self.offset = offset
-
-            def _p(self, pt) -> Point:
-                return Point(pt[0] * scale + self.offset, -pt[1] * scale)
-
-            def _moveTo(self, pt):
-                self.segments.append(MoveTo(self._p(pt)))
-
-            def _lineTo(self, pt):
-                self.segments.append(LineTo(self._p(pt)))
-
-            def _curveToOne(self, c1, c2, pt):
-                self.segments.append(CubicTo(self._p(c1), self._p(c2), self._p(pt)))
-
-            def _closePath(self):
-                self.segments.append(Close())
-
+        scale = self.size_mm / face.upem
         segments: list = []
         pen_x = 0.0
-        for char in self.text:
-            name = cmap.get(ord(char))
-            if name is None:
-                continue
-            pen = _PathPen(glyph_set, pen_x)
-            glyph_set[name].draw(pen)
-            segments += pen.segments
-            pen_x += glyph_set[name].width * scale
-        font.close()
-        return Path(segments)
+        for index, (info, position) in enumerate(zip(buffer.glyph_infos, buffer.glyph_positions)):
+            if index:
+                pen_x += self.letter_spacing_mm  # between glyphs only, so the text still starts at x = 0
+            if info.codepoint:  # glyph 0 is the font's "missing" box; leave a gap rather than draw it
+                pen = SegmentPen(scale, pen_x + position.x_offset * scale, -position.y_offset * scale, flip=True)
+                font.draw_glyph_with_pen(info.codepoint, pen)
+                segments += pen.segments
+            pen_x += position.x_advance * scale
+        return Path(solid(segments))

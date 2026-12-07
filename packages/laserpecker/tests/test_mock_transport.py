@@ -97,3 +97,19 @@ def test_an_lp5_gets_its_rasters_packed_and_at_its_own_resolution():
     header = device.transport.uploads[0][:64]
     assert header[0] == p.DataTag.RASTER_PACKED
     assert header[9] == 1  # px for 4K on an LP5
+
+
+def test_a_held_job_with_an_error_is_stopped_instead_of_waited_for():
+    """An LP5 holds a job it refuses to start and never resumes it; waiting would never end."""
+    import pytest
+
+    from laserpecker.transport import TransportError
+
+    device = _device()
+    device.transport.holds_unsafe_jobs = True
+    device.transport.error = 1
+    device.engrave_image(Image.linear_gradient("L"), x_mm=0, y_mm=0, width_mm=5)
+    assert device.status().held
+    with pytest.raises(TransportError, match="held the job"):
+        device.wait_until_done(poll=0)
+    assert device.status().finished, "the held job was not stopped"

@@ -22,6 +22,8 @@ class Tool:
 
     name = ""
     label = ""
+    shortcut = ""
+    """The key that picks this tool, set by :func:`build_tools`."""
     cursor = Qt.CursorShape.CrossCursor
 
     def activate(self, canvas) -> None: ...
@@ -77,6 +79,14 @@ class SelectTool(Tool):
             return
 
         object_id = canvas.object_at(event.position())
+        if object_id is None and canvas.in_selection(point):
+            # Inside the selection's box but on nothing in particular — the middle of an empty rectangle.
+            # Grabbing it there moves it, as it does in other editors.
+            self._mode = "move"
+            self._start = point
+            self._bounds = canvas.selection_bounds()
+            canvas.begin_preview()
+            return
         if object_id is None:
             # Shift means "and this too", the same as it does for a click — the release has to honour it
             # as well, or the band replaces the selection it was told to extend.
@@ -92,6 +102,10 @@ class SelectTool(Tool):
             canvas.toggle_selection(object_id)
         elif object_id not in canvas.selection:
             canvas.set_selection([object_id])
+        if not canvas.selection:
+            # Shift-click took the last selected shape away: nothing is left to drag.
+            self._mode = ""
+            return
         self._mode = "move"
         self._start = point
         self._bounds = canvas.selection_bounds()
@@ -125,11 +139,14 @@ class SelectTool(Tool):
         corner = canvas.snap_point(point)
         sx = _factor(corner.x - self._anchor.x, self._start.x - self._anchor.x)
         sy = _factor(corner.y - self._anchor.y, self._start.y - self._anchor.y)
-        if self._handle in (1, 5):  # a top or bottom edge scales height only
-            sx = 1.0
-        if self._handle in (3, 7):
-            sy = 1.0
-        if event.modifiers() & Qt.KeyboardModifier.ShiftModifier and self._handle in (0, 2, 4, 6):
+        # The canvas' lock decides whether proportions are kept; Shift does the opposite for one drag.
+        shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        locked = canvas.lock_proportions != shift
+        if self._handle in (1, 5):  # a top or bottom edge scales the height, and the width only when locked
+            sx = sy if locked else 1.0
+        elif self._handle in (3, 7):
+            sy = sx if locked else 1.0
+        elif locked:
             sx = sy = max(abs(sx), abs(sy))
         return (
             Transform.translate(-self._anchor.x, -self._anchor.y)
@@ -252,9 +269,25 @@ class PlaceTool(Tool):
         canvas.place_requested.emit(self.name, canvas.snap_point(point))
 
 
+SHORTCUTS = {
+    "select": "V",
+    "pan": "H",
+    "line": "L",
+    "rect": "R",
+    "ellipse": "E",
+    "polyline": "P",
+    "polygon": "G",
+    "text": "T",
+    "qr": "Q",
+    "barcode": "B",
+}
+"""One key per tool. Select is V and pan is H (hand), as in Illustrator, Figma and most editors that
+followed them; the rest are the tool's initial, polyGon excepted, since P is the polyline's."""
+
+
 def build_tools() -> list[Tool]:
     """Every tool, in the order the palette shows them."""
-    return [
+    tools = [
         SelectTool(),
         PanTool(),
         ShapeTool("line", "Line"),
@@ -266,3 +299,6 @@ def build_tools() -> list[Tool]:
         PlaceTool("qr", "QR code"),
         PlaceTool("barcode", "Barcode"),
     ]
+    for tool in tools:
+        tool.shortcut = SHORTCUTS.get(tool.name, "")
+    return tools
