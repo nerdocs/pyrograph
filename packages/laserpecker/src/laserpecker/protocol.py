@@ -328,9 +328,14 @@ def raster_header(
     struct.pack_into(">H", h, 14, int(dpi))
     h[16] = direction
     h[21] = mode
-    encoded = name.encode("utf-8")[:29]
+    encoded = header_name(name)
     h[34 : 34 + len(encoded)] = encoded
     return bytes(h)
+
+
+def header_name(name: str) -> bytes:
+    """``name`` as UTF-8 for a file header's 29-byte name field, cut at a character boundary."""
+    return name.encode("utf-8")[:29].decode("utf-8", errors="ignore").encode("utf-8")
 
 
 def gcode_header(
@@ -359,7 +364,7 @@ def gcode_header(
     struct.pack_into(">H", h, 13, nx)
     struct.pack_into(">H", h, 15, ny)
     struct.pack_into(">H", h, 17, int(dpi))
-    encoded = name.encode("utf-8")[:29]
+    encoded = header_name(name)
     h[34 : 34 + len(encoded)] = encoded
     return bytes(h)
 
