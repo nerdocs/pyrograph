@@ -2,7 +2,13 @@
 members = ["packages/*"]
 
 [dependency-groups]
-dev = ["pytest>=8.0"]
+dev = [
+    "pytest>=8.0",
+    "pytest-xdist>=3.8.0",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["packages/laserpecker/tests", "packages/ezcad2/tests", "packages/pyrograph/tests"]
+# Eight worker processes (pytest-xdist): the suite takes ~6 s instead of ~31 s, and more workers don't help,
+# since the slowest test alone takes 3.5 s. Pass -n 0 to run serially, for --pdb or to see print output.
+addopts = "-n 8"

@@ -61,14 +61,41 @@ class LaserParams:
     hatch_angle: float = 0.0
     """Which way those lines run, in degrees. Zero is horizontal."""
 
-    force_raster: bool = False
-    """Burn this layer as a bitmap even on a machine that can follow vectors.
+    relief_slices: int = 10
+    """Relief: how many slices the layer is cut in, so how many times the deepest (black) pixels are cut.
 
-    A layer is a vector job where the machine can run one: its outlines are traced and its filled shapes
-    hatched (:mod:`pyrograph.hatch`). A layer holding an image is a raster job anyway, since a bitmap has
-    no outline to follow; this switch makes one of shapes and text a raster job too, darkening pixels the
-    way the vendor software fills an area.
+    The slices' thresholds are spread evenly from white to black, as in LightBurn's 3D Sliced mode
+    (:func:`~pyrograph.relief.relief_depths`): a pixel of grey ``g`` is cut ``(255 − g) / 255 × slices``
+    times, rounded. White is never cut, mid grey about half the time, and an image posterised to
+    ``slices + 1`` levels gets one level per slice.
     """
+
+    slice_height_mm: float = 0.01
+    """Relief: how far the head moves down after each slice, in whole 0.01 mm (the lift's smallest step).
+    Design Space's Slice Height, 0.01–1 mm. Zero keeps the head where it is, as LightBurn does on a galvo:
+    the depth then comes from the passes alone."""
+
+    slice_angle_step: float = 45.0
+    """Relief: how far the scan direction turns from one slice to the next, in degrees, so the lines of
+    successive slices cross instead of digging grooves. Design Space turns 45° per slice."""
+
+    burn_as: str = "auto"
+    """How the layer burns: one of :data:`BURN_AS`.
+
+    ``auto`` is a vector job where the machine can run one: its outlines are traced and its filled shapes
+    hatched (:mod:`pyrograph.hatch`). A layer holding an image is a raster job anyway, since a bitmap has
+    no outline to follow. ``raster`` makes a layer of shapes and text a raster job too, darkening pixels
+    the way the vendor software fills an area.
+
+    ``relief`` makes the layer a deep engraving, cut in slices with the head stepping down between them
+    (:mod:`pyrograph.relief`): the layer is drawn as for a raster, and the darker a pixel, the more slices
+    cut it. An image in ``greyscale`` mode is a depth map; a dithered or thresholded one, and any shape or
+    text, is cut to full depth where it is black.
+    """
+
+
+BURN_AS = ("auto", "raster", "relief")
+"""The values :attr:`LaserParams.burn_as` can take."""
 
 
 LAYER_COLOURS = ("#101010", "#e03131", "#2f9e44", "#f08c00", "#9c36b5", "#0c8599", "#c2255c", "#5c940d")

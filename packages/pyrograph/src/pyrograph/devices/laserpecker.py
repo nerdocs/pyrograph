@@ -8,12 +8,14 @@ from __future__ import annotations
 
 from laserpecker import models
 from laserpecker.device import IDENTIFY_TIMEOUT_S, LaserPecker
-from laserpecker.gcode import vector_gcode
+from laserpecker.gcode import lift_gcode, vector_gcode
+from laserpecker.imaging import with_dot_power
 from laserpecker.protocol import ProtocolError, Query, Status, WorkMode, parse_name, print_start, query
 from laserpecker.transport import MockTransport, TransportError
 
-from ..document import Point, Rect
+from ..document import LaserParams, Point, Rect
 from ..job import RasterJob, VectorJob
+from ..relief import ReliefSlice
 from .base import DeviceProfile, DeviceState, DeviceStatus, LaserOption
 
 
@@ -53,19 +55,21 @@ def profile_for_model(model: models.Model) -> DeviceProfile:
         height_mm=model.area_mm[1],
         dpi_steps=tuple(sorted(model.dpi_px)),
         dpi_presets=tuple((model.dpi_names[dpi], dpi) for dpi in sorted(model.dpi_names)),
-        # Only offered where there is a choice: a one-laser machine has nothing to pick.
+        # Listed on a one-laser machine too, so a layer asking for another laser can be refused; the layer
+        # panel only offers a choice where there is one.
         lasers=tuple(
             LaserOption(laser.wavelength_nm, f"{laser.wavelength_nm} nm", laser.frequency_khz)
             for laser in model.lasers
-        )
-        if len(model.lasers) > 1
-        else (),
+        ),
         best_area=Rect(*best) if best else None,
         safe_zone=zone,
         raster=True,
         # Vector jobs go as G-code files (0x20) where the model runs them; the LP2's own line format
         # (0x40) is not decoded.
         paths=model.gcode_files,
+        # Relief goes the same way, with the lift moving between slices (M3020/M3021 in the file).
+        relief=model.gcode_files,
+        grey_raster=model.grey_rasters,
         rotary=True,
         autofocus=True,
         depth_speeds=model.depth_speed_mm_s,
@@ -201,12 +205,21 @@ class LaserPeckerDevice:
             self.free_mode = self._read_free_mode()
             if self.free_mode:
                 raise ValueError(f"Not engraving: {FREE_MODE} — switch it off in the vendor app or reconnect")
-        self._vector_job = isinstance(job, VectorJob)
+        self._vector_job = isinstance(job, (VectorJob, ReliefSlice))
         if isinstance(job, VectorJob):
             self._run_vector(job, name, progress)
             return
+        if isinstance(job, ReliefSlice):
+            self._run_relief_slice(job, name, progress)
+            return
+        raster = job.raster
+        if job.greys:
+            if not self.model.grey_rasters:
+                raise ValueError(f"{self.profile.name} cannot burn greys on a raster layer")
+            if self.model.pixel_power:  # print start's power is ignored: it goes into the pixels
+                raster = with_dot_power(raster, job.params.power)
         ltype, frequency = self._laser_settings(job.params.laser_nm, job.params.frequency_khz)
-        file_id = self.driver.upload_raster(job.raster, job.x_mm, job.y_mm, job.dpi, name, progress)
+        file_id = self.driver.upload_raster(raster, job.x_mm, job.y_mm, job.dpi, name, progress, greys=job.greys)
         self.driver.send(
             print_start(
                 file_id=file_id,
@@ -236,21 +249,58 @@ class LaserPeckerDevice:
         """
         if not self.model.gcode_files:
             raise ValueError(f"{self.profile.name} cannot run vector jobs; switch the layer to raster")
-        ltype, frequency = self._laser_settings(job.params.laser_nm, job.params.frequency_khz)
-        dpi = VECTOR_HEADER_DPI
         gcode = vector_gcode(([(p.x, p.y) for p in line] for line in job.polylines), depth=job.params.depth)
-        box = job.bounds
+        self._send_gcode(gcode, job.bounds, job.params, job.params.passes, name, progress)
+
+    def _run_relief_slice(self, job: ReliefSlice, name: str, progress) -> None:
+        """One slice of a deep engraving, the way LDS sends each: its lines as a G-code file, ending with
+        the lift's move — one slice height down, or after the last slice back up by all of them.
+
+        Burnt ``passes`` times only where the head doesn't move. Print start's ``times`` repeats the whole
+        file, the lift's move included, so with a slice height a second pass would also step down a second
+        time; that is refused. At slice height zero the file holds no move and the passes are just passes.
+        """
+        if not self.profile.relief:
+            raise ValueError(f"{self.profile.name} cannot engrave in relief")
+        passes = job.params.passes
+        if passes != 1 and job.z_after_mm:
+            raise ValueError(
+                "a relief layer that moves the head burns each slice once; set its passes to 1, or its slice "
+                "height to 0"
+            )
+        gcode = vector_gcode(([(p.x, p.y) for p in line] for line in job.polylines), depth=job.params.depth)
+        gcode += lift_gcode(job.z_after_mm, end=job.index == job.count - 1)
+        self._send_gcode(gcode, job.bounds, job.params, passes, name, progress)
+
+    def lift(self, mm: float, box: Rect, name: str = "pyrograph-lift") -> None:
+        """Move the head up by ``mm`` — to bring it back after a relief job stopped partway down.
+
+        Sent as a G-code file holding nothing but the move, started like any job at the lowest power: the
+        lift is only reachable from inside a file. ``box`` is where the file claims to be, which has to be
+        on the bed; the job's own box is. Returns once the device has taken the file.
+        """
+        if mm <= 0:
+            return
+        gcode = "G90\nG21\n" + lift_gcode(mm, end=True)
+        self._vector_job = True
+        lowest = LaserParams(power=1, depth=1, passes=1)
+        self._send_gcode(gcode, box, lowest, 1, name, None)
+
+    def _send_gcode(self, gcode: str, box: Rect, params, times: int, name: str, progress) -> None:
+        """Upload ``gcode`` as a G-code file (``0x20``) claiming ``box``, and start it with ``params``."""
+        ltype, frequency = self._laser_settings(params.laser_nm, params.frequency_khz)
+        dpi = VECTOR_HEADER_DPI
         file_id = self.driver.upload_gcode(gcode, box.x, box.y, box.width, box.height, dpi, name, progress)
         nx, ny = self.driver.gcode_origin(box.x, box.y, dpi)
         self.driver.send(
             print_start(
                 file_id=file_id,
-                power=job.params.power,
-                depth=job.params.depth,
+                power=params.power,
+                depth=params.depth,
                 nx=nx,
                 ny=ny,
-                times=job.params.passes,
-                speed=job.params.speed_mm_s,
+                times=times,
+                speed=params.speed_mm_s,
                 ltype=ltype,
                 frequency=frequency,
             )
@@ -259,16 +309,15 @@ class LaserPeckerDevice:
     def _laser_settings(self, laser_nm: int, frequency_khz: int) -> tuple[int, int]:
         """The print start's laser type and frequency bytes for a layer, the way LDS fills them in.
 
-        Checked before anything is uploaded: a job must not start on a laser the layer did not ask for.
-        A one-laser machine fires its only laser whatever the layer says — an LP2 document drawn before
-        lasers could be chosen keeps working. A machine with a choice refuses a wavelength it lacks.
+        Checked before anything is uploaded: a job must not start on a laser the layer did not ask for, on
+        a one-laser machine too. An LP5 layer set to the infrared laser carries infrared settings, often
+        full power for metal, which an LP2 would otherwise fire with its blue laser. A document without a
+        laser setting loads as 450 nm, so an LP2's own documents are unaffected.
         """
         laser = self.model.laser(laser_nm)
         if laser is None:
-            if len(self.model.lasers) > 1:
-                have = ", ".join(f"{source.wavelength_nm} nm" for source in self.model.lasers)
-                raise ValueError(f"{self.profile.name} has no {laser_nm} nm laser; it has {have}")
-            laser = self.model.lasers[0]
+            have = ", ".join(f"{source.wavelength_nm} nm" for source in self.model.lasers)
+            raise ValueError(f"{self.profile.name} has no {laser_nm} nm laser; it has {have}")
         if laser.frequency_khz is None:
             return laser.type, models.DEFAULT_FREQUENCY_KHZ
         low, high = laser.frequency_khz

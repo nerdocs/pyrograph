@@ -45,7 +45,11 @@ from ..document import (
     TransformObject,
 )
 from ..document import Transform as DocTransform
+from ..job import MM_PER_INCH, is_relief, layer_box, render_image
 from .tools import SelectTool, Tool, handle_points
+
+DOTS_CACHE = 32
+"""How many images drawn as dots the canvas keeps before it starts over."""
 
 HANDLE_PX = 8
 """Edge length of a scale handle, in screen pixels — it must not grow when the view zooms in."""
@@ -91,6 +95,19 @@ def _painter_path(path: Path) -> QPainterPath:
         elif isinstance(seg, Close):
             out.closeSubpath()
     return out
+
+
+def _depth_view(grey, params):
+    """An image's greys on a relief layer as the depths they will be cut to: untouched white to full-depth black, in
+    as many steps as there are slices."""
+    import numpy as np
+    from PIL import Image
+
+    from ..relief import relief_depths
+
+    slices = params.relief_slices
+    depths = relief_depths(np.asarray(grey), slices)
+    return Image.fromarray((255 - depths * 255 // slices).astype(np.uint8), "L")
 
 
 def _qt_transform(transform: DocTransform) -> QTransform:
@@ -139,8 +156,15 @@ class CanvasView(QGraphicsView):
         self._preview_bounds: Rect | None = None
         self.bed = Rect(0.0, 0.0, 100.0, 100.0)
         """The machine's whole coordinate space. Set with :meth:`set_bed`."""
-        self._best_area: Rect | None = None
+        self.best_area: Rect | None = None
+        """Where the machine does its best work, if it says. Set with :meth:`set_bed`."""
         self._safe_zone: tuple = ()
+        self._runs_raster = lambda layer: True
+        """Whether the connected machine burns a layer as a raster — then its images are drawn as dots.
+        Without a machine, as a LaserPecker would: every image is a raster."""
+        self._dots: dict = {}
+        """Images already drawn as dots, by everything that decides their pixels, so a rebuild for an
+        unrelated edit does not dither them again."""
 
         self._pan_from = None
         """Where a middle-button pan last was, in view pixels, while one is under way."""
@@ -172,10 +196,15 @@ class CanvasView(QGraphicsView):
         instead of the plain rectangle, as LDS does: its corners are where the beam can't reach the bed.
         A property of the machine, not of the document, so it is not saved and not undone.
         """
-        self.bed, self._best_area = bed, best_area
+        self.bed, self.best_area = bed, best_area
         self._safe_zone = tuple(safe_zone)
         self.rebuild()
         self.fit()
+
+    def set_raster_rule(self, runs_raster) -> None:
+        """Tell the canvas which layers the machine burns as rasters (``DeviceProfile.runs_raster``)."""
+        self._runs_raster = runs_raster
+        self.rebuild()
 
     def rebuild(self) -> None:
         """Redraw everything from the document. Call after any change to it."""
@@ -190,9 +219,14 @@ class CanvasView(QGraphicsView):
         for layer in self._document.layers:
             if not layer.visible:
                 continue
+            # On a layer burnt as a raster or a relief, an image is drawn as it burns, on the layer's pixel grid.
+            relief = is_relief(layer)
+            box = layer_box(layer) if relief or self._runs_raster(layer) else None
             for obj in layer.objects:
                 live.add(obj.id)
-                self._draw_object(obj, layer.params.line_width_mm, QColor(layer.colour))
+                image = box is not None and isinstance(obj, ImageObject)
+                if not (image and self._draw_dots(obj, box, layer.params, relief)):
+                    self._draw_object(obj, layer.params.line_width_mm, QColor(layer.colour))
                 self._mark_off_bed(obj.bounds())
         self.selection = [object_id for object_id in self.selection if object_id in live]
         # Room around the bed, a bed's size on every side: the view can only scroll as far as the scene
@@ -236,9 +270,9 @@ class CanvasView(QGraphicsView):
         self._draw_best_area()
 
     def _draw_best_area(self) -> None:
-        if self._best_area is None:
+        if self.best_area is None:
             return
-        area = self._best_area
+        area = self.best_area
         pen = QPen(_BEST_AREA)
         pen.setCosmetic(True)
         pen.setWidth(2)
@@ -300,11 +334,50 @@ class CanvasView(QGraphicsView):
                 brush = QBrush(Qt.BrushStyle.NoBrush)
                 self._hollow.add(obj.id)
             item = self.scene().addPath(path, pen, brush)
+        self._register(obj, item)
+
+    def _register(self, obj: DocumentObject, item) -> None:
+        """Make ``item`` the one that stands for ``obj``: what a click on it picks, and what selection and
+        dragging move."""
         item.setData(0, obj.id)
         self._items[obj.id] = item
         self._bounds[obj.id] = obj.bounds()
         if obj.locked:
             self._locked.add(obj.id)
+
+    def _draw_dots(self, obj: ImageObject, box: Rect, params, relief: bool) -> bool:
+        """Draw an image as it will burn — :func:`~pyrograph.job.render_image`, the job's own pixels, at the
+        layer's resolution: dots, or greys for a ``greyscale`` image. False if the image can't be decoded;
+        the caller then draws it the plain way, which marks it as broken.
+
+        On a relief layer the image is drawn as the depths it will be cut to: each pixel as dark as its
+        share of the slices (:func:`~pyrograph.relief.relief_depths`), so the steps show as they will be cut."""
+        dpi = params.dpi
+        depth_key = params.relief_slices if relief else None
+        key = (obj.id, hash(obj.data), obj.transform, obj.width_mm, obj.height_mm, obj.brightness, obj.contrast,
+               obj.mode, obj.threshold, depth_key, box.x, box.y, dpi)
+        cached = self._dots.get(key)
+        if cached is None:
+            try:
+                x0, y0, dots = render_image(obj, box, dpi)
+            except Exception:
+                return False
+            if relief:
+                dots = _depth_view(dots, params)
+            image = QImage(dots.tobytes(), dots.width, dots.height, dots.width, QImage.Format.Format_Grayscale8).copy()
+            scale = dpi / MM_PER_INCH
+            placement = DocTransform.scale(1 / scale).then(DocTransform.translate(box.x + x0 / scale, box.y + y0 / scale))
+            cached = (QPixmap.fromImage(image), placement)
+            if len(self._dots) > DOTS_CACHE:
+                self._dots.clear()
+            self._dots[key] = cached
+        pixmap, placement = cached
+        item = self.scene().addPixmap(pixmap)
+        # Smooth: zoomed out, neighbouring dots blend into the tone they will make; zoomed in, each dot shows.
+        item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+        item.setTransform(_qt_transform(placement))
+        self._register(obj, item)
+        return True
 
     def _draw_broken(self, obj: ImageObject):
         """The outline an undecodable image would have occupied, so it can still be found and removed."""

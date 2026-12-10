@@ -174,16 +174,18 @@ class LaserPecker:
         dpi: float,
         name: str = "",
         progress=None,
+        greys: bool = False,
     ) -> int:
-        """Push a dithered image to the device (steps 1–5 of docs/protocol.md §5).
+        """Push an image to the device (steps 1–5 of docs/protocol.md §5).
 
         Returns the file ID to start the print with. The ID comes from the image itself
         (:func:`~laserpecker.imaging.file_id_for_raster`), because the device stores one file per ID and
         will keep the one it already has. ``dpi`` must be one of the model's resolutions. A model that needs
-        packed rasters (:attr:`~laserpecker.models.Model.packed_rasters`) gets them packed.
+        packed rasters (:attr:`~laserpecker.models.Model.packed_rasters`) gets them packed, except a raster of
+        ``greys``, which only fits one byte per pixel (``0x10``), as LDS sends its 2.5D images.
         """
         px = self.model.px_for(dpi)
-        if self.model.packed_rasters:
+        if self.model.packed_rasters and not greys:  # greys need their byte per pixel
             raster = to_packed(raster)
         scale = dpi / 25.4
         nx = max(0, int(x_mm * scale))

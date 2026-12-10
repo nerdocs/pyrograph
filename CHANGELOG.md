@@ -75,6 +75,50 @@
   reached the worker (it was passed as `clicked=`, which PySide calls).
 - Quitting during a job asks, then stops the job before closing. A watchdog process stops the engraver if
   PyroGraph crashes or is killed while connected over USB.
+- Import Image: PNG, JPEG, BMP, WebP, GIF and TIFF, kept byte for byte in the `.pyg` in their own format.
+  Sized from the file's DPI where that fits, otherwise 50 mm; centred in the best area; on a layer of its
+  own unless the current one holds only images. EXIF rotation and transparency (as white) are respected.
+- Brightness and contrast per image, in the properties panel, saved with the document and undoable.
+- On a raster layer the canvas draws images as the dots they will burn, at the layer's resolution, using
+  the job's own rendering: what the canvas shows is what is sent.
+- Dithering is Pillow's Floyd–Steinberg everywhere (C instead of pure Python): fast enough to redraw live.
+  Each image is dithered on its own before the layer's paths are drawn over it.
+- Image mode Threshold, beside Dither: every pixel darker than the threshold (0–255, default 128 as in
+  Design Space's "Black" mode) burns and nothing else, resampled nearest-neighbour so no grey is invented.
+  For an image dithered in another program, or crisp line art.
+- "1:1 pixels" in the properties panel sizes an image so each of its pixels is one dot at its layer's
+  resolution and snaps it to the machine's dot grid; a pre-dithered image in Threshold mode then burns
+  exactly as drawn. Mirroring and quarter turns are kept; an image at any other angle is left alone.
+- Image mode Greyscale: the greys are kept as they are, resampled nearest-neighbour, for an image whose
+  levels were prepared elsewhere. On a relief layer it is a depth map. On a raster layer each dot burns at
+  its grey's share of the layer's power, sent one byte per pixel as LDS sends its 2.5D images: on an LP2
+  (from its firmware, not yet burnt on one), and on an LP5 with a known firmware fault — every
+  right-to-left row burns at the level of its last pixel, as LDS' 2.5D does. Elsewhere such a layer is
+  refused before anything burns.
+- A layer's *Burn as* — Auto, Raster or Relief — replaces the "Force raster" switch; older files'
+  switch opens as Raster. An image's mode and its layer's *Burn as* are independent: every combination
+  burns, or is refused up front.
+- Relief (deep engraving), on the LP5: a layer set to Relief is cut in slices with the head stepping down
+  between them; a Greyscale image on it is a depth map. Greys become slices as in LightBurn's 3D Sliced mode,
+  thresholds spread evenly from white to black: grey `g` is cut `(255 − g) / 255 × slices` times, so an image
+  posterised to slices + 1 levels gets one level per slice and a smooth depth map works as it is. The slices
+  are sent as Design Space sends its "3D Relief Engraving". Layer settings: slices (up to 999), slice height
+  (0.01 mm steps, or 0 to keep the head still, which also allows passes), scan angle step (45°); resolution is
+  the line spacing. Slices go largest first, each a G-code file ending with the lift's move (`M3021` down,
+  `M3020` back up after the last), burnt one after another with the slice shown in the progress bar. A job
+  stopped partway lifts the head back up. The canvas draws a relief layer's images as the depths they will be
+  cut to. Burnt on an LP5 on plywood: 8 slices, each square cut by its slices, 45° between slices, the head
+  down per slice and back up at the end.
+- A job asking for something the machine can't do is refused before anything burns, from the window and
+  the command line: a layer asking for a laser the machine doesn't have (an LP5 document's infrared layer
+  on an LP2, which used to burn it with the blue laser at the infrared layer's power), or a relief layer
+  without a lift. The layer panel shows the laser picker for such a layer, marked "not on this machine",
+  so it can be switched. Vector layers on an LP2 still burn, as rasters.
+- The job's progress text sits above the bar instead of inside it. On a vector or relief job the machine
+  gives no percentage and the bar becomes a busy indicator, which most styles draw without text, so the
+  label ("engraving Logo, pass 2 of 3 — 0:42", "slice 3 of 8") vanished for as long as the job burnt.
+- A job's origin no longer lands one dot early when its position sits exactly on the dot grid (float
+  noise in `int(x × dpi / 25.4)`).
 
 ## 0.2.0 — 2026-12-06
 

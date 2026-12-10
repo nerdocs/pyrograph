@@ -18,7 +18,7 @@ from enum import Enum
 from typing import Protocol
 
 from ..document import Point, Rect
-from ..job import RasterJob, wants_raster
+from ..job import RasterJob, has_greys, is_relief, wants_raster
 
 
 class DeviceState(Enum):
@@ -90,7 +90,8 @@ class DeviceProfile:
     """Named resolutions, in the device maker's terms: ``(("1K", 254.0), ("2K", 508.0), …)``."""
 
     lasers: tuple[LaserOption, ...] = ()
-    """The lasers a layer can pick from. Empty where there is no choice to make."""
+    """The lasers the machine has, which a layer must pick from. Empty where that isn't known (a galvo's
+    source isn't reported), and then any layer's laser goes."""
 
     best_area: Rect | None = None
     """The part of the work area where the machine does its best work, if it is smaller than the whole.
@@ -111,6 +112,15 @@ class DeviceProfile:
 
     paths: bool = False
     """The device runs vectors directly, without rasterising them first."""
+
+    relief: bool = False
+    """The device can cut a depth map in slices, moving its head down between them
+    (:mod:`pyrograph.relief`)."""
+
+    grey_raster: bool = False
+    """The device can burn each dot of a raster at its own power, so a ``greyscale`` image can go on a
+    raster layer (:attr:`laserpecker.models.Model.grey_rasters`: the LP2, and the LP5 with its firmware's
+    broken right-to-left rows)."""
 
     rotary: bool = False
     autofocus: bool = False
@@ -165,6 +175,42 @@ class DeviceProfile:
         if not self.raster:
             return False
         return wants_raster(layer)
+
+    def cannot_engrave(self, document) -> str:
+        """Why this machine can't burn ``document`` at all, or empty if it can: a relief layer without a
+        lift, or set to repeat slices that step down, a greyscale image on a raster layer where dots can't
+        each have their own power, or a layer asking for a laser it doesn't have.
+
+        Asked of the whole document before anything burns. Found only when a job reached the layer, every
+        layer above it would already be burnt. What a machine can do another way is no reason: an LP2
+        burns a vector layer as a raster.
+        """
+        layers = [layer for layer in document.layers if layer.visible and layer.objects]
+        relief = [layer.name for layer in layers if is_relief(layer)]
+        if relief and not self.relief:
+            which = "is a relief layer" if len(relief) == 1 else "are relief layers"
+            return f"the {self.name} cannot engrave in relief, and {', '.join(map(repr, relief))} {which}"
+        for layer in layers:
+            # A pass repeats the slice's whole file, the head's step down included (``ReliefSlice``).
+            if is_relief(layer) and layer.params.passes != 1 and layer.params.slice_height_mm > 0:
+                return (
+                    f"relief layer {layer.name!r} moves the head between slices, so it burns each slice once; "
+                    "set its passes to 1, or its slice height to 0"
+                )
+            if not self.grey_raster and not is_relief(layer) and self.runs_raster(layer) and has_greys(layer):
+                return (
+                    f"layer {layer.name!r} holds a greyscale image, and the {self.name} cannot burn greys on a "
+                    "raster layer; make it a relief layer, or set the image to Dither or Threshold"
+                )
+        have = {laser.wavelength_nm for laser in self.lasers}
+        for layer in layers:
+            if have and layer.params.laser_nm not in have:
+                names = ", ".join(laser.label for laser in self.lasers)
+                return (
+                    f"layer {layer.name!r} asks for the {layer.params.laser_nm} nm laser, and the {self.name} "
+                    f"has {names}; pick one of its lasers for that layer"
+                )
+        return ""
 
     def in_safe_zone(self, point: Point) -> bool:
         """Whether ``point`` is inside :attr:`safe_zone` or on its edge. Always true where there is none."""

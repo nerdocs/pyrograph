@@ -28,6 +28,7 @@ from pyrograph.document import (  # noqa: E402
     PathObject,
     Point,
     Rect,
+    SetLayerParams,
     SetObjectFields,
     Transform,
 )
@@ -746,13 +747,13 @@ def test_connecting_an_lp5_shows_its_bed_and_leaves_the_document_alone(app, wind
     before = [obj.bounds() for obj in window.document.objects()]
     window._machine_opened(LP5)
     assert window.canvas.bed == Rect(0, 0, 160, 160)
-    assert window.canvas._best_area == LP5.best_area
+    assert window.canvas.best_area == LP5.best_area
     assert [obj.bounds() for obj in window.document.objects()] == before, "objects must not move"
     assert window.undo_stack.is_clean
 
     window._machine_opened(LP2)
     assert window.canvas.bed == Rect(0, 0, 100, 100)
-    assert window.canvas._best_area is None
+    assert window.canvas.best_area is None
 
 
 def test_the_last_machines_bed_is_shown_at_the_next_start(app, window):
@@ -762,7 +763,7 @@ def test_the_last_machines_bed_is_shown_at_the_next_start(app, window):
     later = MainWindow()
     try:
         assert later.canvas.bed == Rect(0, 0, 160, 160)
-        assert later.canvas._best_area == LP5.best_area
+        assert later.canvas.best_area == LP5.best_area
     finally:
         later.device.shutdown()
 
@@ -825,8 +826,16 @@ def test_the_layer_panel_offers_the_lp5_lasers_and_frequency_only_for_infrared(w
     assert window.document.layers[0].params.frequency_khz == 42
 
     window._machine_opened(LP2)
-    assert not form.isRowVisible(panel.laser)
     assert window.document.layers[0].params.laser_nm == 1064, "an LP2 must not rewrite the layer"
+    # The layer asks for a laser the LP2 lacks: the picker shows that, so it can be switched there.
+    assert form.isRowVisible(panel.laser) and panel.laser.currentIndex() == -1
+    assert "not on this machine" in panel.laser.placeholderText()
+    panel.power.setValue(33)
+    panel.power.editingFinished.emit()
+    assert window.document.layers[0].params.laser_nm == 1064, "another field must not pick a laser"
+    panel.laser.setCurrentIndex(panel.laser.findData(450))
+    assert window.document.layers[0].params.laser_nm == 450
+    assert not form.isRowVisible(panel.laser), "one laser, and the layer uses it: nothing to choose"
 
 
 def test_resolution_presets_jump_to_the_machines_steps(window):
@@ -1501,13 +1510,21 @@ def test_a_layer_says_how_it_will_burn_and_can_be_forced_to_raster(window):
     assert panel.mode.text().startswith("Vector")
     assert panel._form.isRowVisible(panel.hatch) and not panel._form.isRowVisible(panel.line_width)
 
-    panel.force_raster.setChecked(True)
-    assert window.document.layers[1].params.force_raster
+    panel.burn_as.setCurrentIndex(panel.burn_as.findData("raster"))
+    panel.burn_as.activated.emit(panel.burn_as.currentIndex())
+    assert window.document.layers[1].params.burn_as == "raster"
     assert panel.tree.topLevelItem(1).text(0).endswith("· raster")
-    assert panel.mode.text() == "Raster: switched on below"
+    assert panel.mode.text() == "Raster: set above"
     assert panel._form.isRowVisible(panel.line_width) and not panel._form.isRowVisible(panel.hatch)
+
+    panel.burn_as.setCurrentIndex(panel.burn_as.findData("relief"))
+    panel.burn_as.activated.emit(panel.burn_as.currentIndex())
+    assert panel.tree.topLevelItem(1).text(0).endswith("· relief")
+    assert panel.mode.text().startswith("Relief: up to 10 slices")
+    assert panel._form.isRowVisible(panel.relief_slices) and not panel._form.isRowVisible(panel.hatch)
     window.undo()
-    assert not window.document.layers[1].params.force_raster
+    window.undo()
+    assert window.document.layers[1].params.burn_as == "auto"
 
 
 def test_a_layer_with_an_image_is_raster_and_says_why(window):
@@ -1520,8 +1537,8 @@ def test_a_layer_with_an_image_is_raster_and_says_why(window):
 def test_a_raster_only_machine_hides_the_switch(window):
     from pyrograph.devices import LP2
 
-    window.layers.set_machine(LP2)
-    assert not window.layers._form.isRowVisible(window.layers.force_raster)
+    window.layers.set_machine(LP2)  # raster only, and no lift: nothing to choose
+    assert not window.layers._form.isRowVisible(window.layers.burn_as)
     assert window.layers.mode.text() == "Raster: vector engraving is not supported on the LaserPecker 2 yet"
     assert "cannot send vector jobs to the LaserPecker 2 yet" in window.layers.mode.toolTip()
 
@@ -1983,3 +2000,178 @@ def test_quitting_during_a_job_asks_first(window, monkeypatch):
     assert asked and "job is running" in asked[0]
     assert not event.isAccepted(), "said no, but the window closed anyway"
     window.device._busy = False
+
+
+def _grey_png(size=(40, 40)) -> bytes:
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.linear_gradient("L").resize(size).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def test_an_image_on_a_raster_layer_is_drawn_as_the_dots_it_will_burn(window):
+    """The canvas shows the dithered result at the layer's resolution, the same pixels the job sends."""
+    from pyrograph.job import layer_box, render_image
+
+    image = ImageObject(data=_grey_png(), width_mm=10.0, height_mm=10.0, transform=Transform.translate(50, 50))
+    window.document.layers[0].objects = [image]
+    window.canvas.rebuild()
+    item = window.canvas._items[image.id]
+    shown = item.pixmap().toImage().convertToFormat(item.pixmap().toImage().Format.Format_Grayscale8)
+    layer = window.document.layers[0]
+    _x, _y, dots = render_image(image, layer_box(layer), layer.params.dpi)
+    assert (shown.width(), shown.height()) == dots.size
+    values = {shown.pixelColor(x, y).value() for x in range(shown.width()) for y in range(shown.height())}
+    assert values <= {0, 255}, "not dithered"
+    assert item.sceneBoundingRect().width() == pytest.approx(10.0, abs=0.2), "not placed at its real size"
+
+
+
+
+def test_a_relief_layer_on_a_machine_without_a_lift_can_be_switched_back(window):
+    from dataclasses import replace
+
+    from pyrograph.devices import LP2
+
+    window.layers.set_machine(LP2)
+    window.apply(SetLayerParams(0, replace(window.document.layers[0].params, burn_as="relief")))
+    assert window.layers._form.isRowVisible(window.layers.burn_as)
+    assert window.layers.mode.text() == "Relief: the LaserPecker 2 cannot engrave in relief"
+
+
+def test_a_greyscale_image_is_drawn_as_its_greys_and_on_a_relief_layer_as_its_depths(window):
+    """Greys stay greys on a raster layer; on a relief layer they show in as many steps as there are slices."""
+    from dataclasses import replace
+
+    image = ImageObject(data=_grey_png(), width_mm=10.0, height_mm=10.0, mode="greyscale")
+    window.document.layers[0].objects = [image]
+    window.canvas.rebuild()
+
+    def shades():
+        shown = window.canvas._items[image.id].pixmap().toImage()
+        return {shown.pixelColor(x, y).value() for x in range(shown.width()) for y in range(shown.height())}
+
+    assert len(shades()) > 20, "not greys"
+    params = replace(window.document.layers[0].params, burn_as="relief", relief_slices=4)
+    window.apply(SetLayerParams(0, params))
+    assert len(shades()) <= 5, "not in slice steps"
+
+def test_an_image_drawn_as_dots_off_the_bed_is_still_marked(window):
+    image = ImageObject(data=_grey_png(), width_mm=10.0, height_mm=10.0, transform=Transform.translate(-5, 50))
+    window.document.layers[0].objects = [image]
+    window.canvas.rebuild()
+    marks = [item for item in window.canvas.scene().items() if item.toolTip().startswith("Outside the bed")]
+    assert len(marks) == 1
+
+def test_an_image_on_a_layer_that_does_not_burn_as_a_raster_is_drawn_as_it_is(window):
+    image = ImageObject(data=_grey_png(), width_mm=10.0, height_mm=10.0)
+    window.document.layers[0].objects = [image]
+    window.canvas.set_raster_rule(lambda layer: False)
+    item = window.canvas._items[image.id]
+    assert (item.pixmap().width(), item.pixmap().height()) == (40, 40), "the original, not a dithered raster"
+
+
+def test_brightness_in_the_properties_panel_is_one_undoable_edit(window):
+    image = ImageObject(data=_grey_png(), width_mm=10.0, height_mm=10.0)
+    window.document.layers[0].objects = [image]
+    window.canvas.rebuild()
+    window.canvas.set_selection([image.id])
+    panel = window.properties
+    assert panel._image_box.isVisibleTo(panel)
+    panel.brightness.setValue(40)
+    panel._apply_settled()
+    assert window.document.object(image.id).brightness == 40
+    window.undo()
+    assert window.document.object(image.id).brightness == 0
+
+
+def test_threshold_mode_from_the_properties_panel_redraws_the_dots(window):
+    image = ImageObject(data=_grey_png(), width_mm=10.0, height_mm=10.0)
+    window.document.layers[0].objects = [image]
+    window.canvas.rebuild()
+    window.canvas.set_selection([image.id])
+    panel = window.properties
+    assert not panel._image_form.isRowVisible(panel._threshold_row), "a threshold only matters in its mode"
+    panel.mode.setCurrentIndex(panel.mode.findData("threshold"))
+    panel.mode.activated.emit(panel.mode.currentIndex())
+    assert window.document.object(image.id).mode == "threshold"
+    assert panel._image_form.isRowVisible(panel._threshold_row)
+
+    def dark_rows() -> int:
+        """How many rows of the drawn image burn. The image is a top-to-bottom gradient, so a threshold
+        cuts it into whole rows, where dithering would scatter dots through every row."""
+        shown = window.canvas._items[image.id].pixmap().toImage()
+        rows = [{shown.pixelColor(x, y).value() for x in range(shown.width())} for y in range(shown.height())]
+        assert all(len(row) == 1 for row in rows), "dithered, not thresholded"
+        return sum(row == {0} for row in rows)
+
+    at_middle = dark_rows()
+    assert 0 < at_middle < window.canvas._items[image.id].pixmap().height()
+    panel.threshold.setValue(10)
+    panel._apply_settled()
+    assert window.document.object(image.id).threshold == 10
+    assert dark_rows() < at_middle, "the canvas did not redraw for the new threshold"
+    window.undo()
+    window.undo()
+    assert window.document.object(image.id).mode == "dither"
+
+
+def test_one_to_one_pixels_sizes_the_image_to_its_layer_resolution(window):
+    image = ImageObject(data=_grey_png(), width_mm=10.0, height_mm=10.0, transform=Transform.translate(50.01, 50))
+    window.document.layers[0].objects = [image]
+    window.document.layers[0].params.dpi = 508.0
+    window.canvas.rebuild()
+    window.canvas.set_selection([image.id])
+    window.properties.pixel_for_pixel.click()
+    box = window.document.object(image.id).bounds()
+    dot = 25.4 / 508.0
+    assert (box.width, box.height) == pytest.approx((40 * dot, 40 * dot)), "40 source pixels, one dot each"
+    assert box.x / dot == pytest.approx(round(box.x / dot))
+    window.undo()
+    assert window.document.object(image.id).bounds().width == pytest.approx(10.0)
+
+
+def test_the_job_label_stays_readable_while_the_bar_is_busy(window):
+    """A G-code job has no percentage, so the bar turns into a busy indicator, which most styles draw
+    without text; the label must not live in it."""
+    from pyrograph.gui.device import UNKNOWN
+
+    panel = window.device
+    panel._show_progress("engraving relief, slice 3 of 8 — 0:12", UNKNOWN)
+    assert panel.progress_text.isVisibleTo(panel) and panel.progress.isVisibleTo(panel)
+    assert panel.progress_text.text() == "engraving relief, slice 3 of 8 — 0:12"
+    assert panel.progress.maximum() == 0, "busy"
+    panel._show_progress("uploading", 40)
+    assert panel.progress_text.text() == "uploading" and panel.progress.value() == 40
+    panel._show_progress("", 0)
+    assert not panel.progress_text.isVisibleTo(panel) and not panel.progress.isVisibleTo(panel)
+
+
+def test_a_layer_asking_for_a_missing_laser_refuses_the_whole_job_up_front(app, png_bytes):
+    """An LP5 document with an infrared layer, on an LP2: nothing burns, not even the layers above it."""
+    from pyrograph.devices import LaserPeckerDevice
+    from pyrograph.gui.device import DeviceWorker
+
+    worker = DeviceWorker()
+    worker.device = LaserPeckerDevice.mock()  # an LP2
+    failures: list[str] = []
+    worker.failed.connect(failures.append)
+    document = Document(
+        layers=[
+            Layer(name="blue", objects=[ImageObject(data=png_bytes, width_mm=5.0, height_mm=5.0)]),
+            Layer(
+                name="Metal",
+                params=LaserParams(laser_nm=1064, power=100),
+                objects=[ImageObject(data=png_bytes, width_mm=5.0, height_mm=5.0)],
+            ),
+        ]
+    )
+    worker.engrave(document, "test")
+    assert worker.device.driver.transport.uploads == []
+    assert failures == [
+        "Not engraving: layer 'Metal' asks for the 1064 nm laser, and the LaserPecker 2 has 450 nm; pick one "
+        "of its lasers for that layer"
+    ]

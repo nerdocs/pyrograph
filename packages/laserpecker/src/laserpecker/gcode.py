@@ -66,6 +66,24 @@ def vector_gcode(paths: Iterable[Sequence[Point]], depth: int = 10, fine_grid: b
     return "\n".join(lines) + "\n"
 
 
+def lift_gcode(change_mm: float, end: bool = False) -> str:
+    """The lines that move the head ``change_mm`` up (positive) or down (negative), then switch the laser
+    off, and end the program if ``end``: what LDS puts after each slice of a relief.
+
+    ``M3020 S<mm>`` lifts and ``M3021 S<mm>`` lowers, each by ``ceil(S × 100)`` hundredths of a millimetre
+    (firmware 8.0.9, confirmed on the machine), so the distance is written in whole hundredths. A change
+    of zero moves nothing and writes no move.
+    """
+    hundredths = round(abs(change_mm) * 100)
+    lines = []
+    if hundredths:
+        lines.append(f"{'M3020' if change_mm > 0 else 'M3021'} S{hundredths / 100:.2f}")
+    lines.append("M5 S0")
+    if end:
+        lines.append("M2")
+    return "\n".join(lines) + "\n"
+
+
 def line_count(gcode: str) -> int:
     """The header's line count, counted as LDS counts it: ``gcode.split("\\n").length``."""
     return len(gcode.split("\n"))

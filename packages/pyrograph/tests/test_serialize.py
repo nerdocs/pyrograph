@@ -162,6 +162,29 @@ def test_a_file_from_a_newer_version_still_opens(tmp_path):
     assert result.ignored == ["Layer: air_assist"]
 
 
+
+def test_a_layer_forced_to_raster_before_burn_as_opens_as_raster(tmp_path):
+    """``force_raster`` became ``burn_as``: an older file's switch is kept, not dropped as unknown."""
+    import json
+    import zipfile
+
+    path = tmp_path / "older.pyg"
+    save_pyg(Document(layers=[Layer(), Layer(name="Forced")]), path)
+    with zipfile.ZipFile(path) as archive:
+        entries = {name: archive.read(name) for name in archive.namelist()}
+    project = json.loads(entries["project.json"])
+    for layer, forced in zip(project["layers"], (False, True)):
+        del layer["params"]["burn_as"]
+        layer["params"]["force_raster"] = forced
+    entries["project.json"] = json.dumps(project).encode()
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, data in entries.items():
+            archive.writestr(name, data)
+
+    result = load_pyg(path)
+    assert [layer.params.burn_as for layer in result.document.layers] == ["auto", "raster"]
+    assert result.ignored == []
+
 def test_round_trip_keeps_layer_colours_and_letter_spacing(tmp_path, font_path):
     text = TextObject(id="otext", text="Hi", font_path=font_path, letter_spacing_mm=1.5)
     document = Document(layers=[Layer(name="a", objects=[text]), Layer(name="b", colour="#2f9e44")])

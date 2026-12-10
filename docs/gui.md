@@ -138,6 +138,115 @@ so knockout text is a filled plate with the text placed on top, both selected, S
 bottom shape's place, layer, fill and outline, and the whole change is one undo step. Text becomes outlines
 (it asks first); bitmaps and open lines have no area and are refused with a message.
 
+## Images
+
+*File → Import Image…* takes a PNG, JPEG, BMP, WebP, GIF or TIFF and keeps the file's bytes as they are. It
+comes in at the size its file states, if it states one and that fits; otherwise 50 mm along its longer side
+(72 dpi is usually a default, not a size). It is centred in the machine's best area, or on the bed. An image
+makes a layer left on *Auto* burn as a raster, so it goes on the current layer only if that holds nothing or
+only images, or is set to Raster or Relief; otherwise it gets a new layer after it, with the current layer's
+settings and the file's name.
+
+On a layer the machine burns as a raster or a relief, the canvas draws an image as it will burn: placed,
+brightness and contrast applied, turned into dots (or kept as greys) at the layer's resolution
+(`job.render_image`, the same function the job uses). Changing the resolution, the size or a slider
+redraws it. A dithered image is cached by
+everything that decides its pixels, so other edits don't dither it again; a 50 mm image at 8K takes about a
+tenth of a second. Where the layer is traced instead (a galvo), the image is drawn as it is.
+
+The properties panel's *Image* box has brightness and contrast, −100…100, as a slider and a number. Like
+the other fields, a change applies once it has settled, or when the slider is let go, so a drag is one undo
+step.
+
+Its *Mode* is Dither, Threshold or Greyscale; what each burns as depends on the layer (*Burn as*, below).
+Greyscale keeps the image's greys, resampled nearest-neighbour, for an image whose levels were prepared
+elsewhere. Dither resamples bicubic and spreads dots to imitate greys, for photographs. Threshold burns
+every pixel darker than its threshold (0–255, shown only in that mode) and nothing else, and resamples
+nearest-neighbour, as Design Space does for every image: no pixel is invented, so an image dithered in
+another program keeps its dots. *1:1 pixels* sizes the selected images so each source pixel is one dot at
+its own layer's resolution, and moves the top-left corner to the nearest dot of the machine's grid, counted
+from the bed's origin (`document.bitmap.pixel_for_pixel`). Placed that way, a Threshold image burns pixel
+for pixel as drawn. Mirroring and quarter turns are kept; an image turned by any other angle has no way onto
+the grid and is left as it is. Changing the layer's resolution afterwards undoes the fit, so press it again.
+
+## Burn as
+
+The layer panel's *Burn as* is how the layer burns. *Auto* burns as *vectors* where the machine can,
+tracing outlines and hatching fills. Any layers holding an image are rasterised.
+
+*Raster* burns all shapes and text as a raster.
+
+*Relief* makes the layer a deep engraving. It is shown where the machine offers a choice, and on a relief
+layer the machine can't cut, so it can be switched back. Nothing about the layer changes an image's mode,
+or the other way round: every combination burns, or is refused before anything burns.
+
+### Raster
+
+A raster layer is burnt dot by dot at its resolution. Shapes and text are drawn in black over the images,
+and each image's *Mode* decides what its dots are:
+
+* **Dither** and **Threshold** make every dot on or off. A burnt dot fires at the layer's power, with depth
+  setting how long it dwells; the image's greys only decide which dots burn.
+* **Greyscale** keeps the greys and burns each dot at its own power: a grey is that share of the layer's
+  power, black all of it, white nothing (`DeviceProfile.grey_raster`). It goes as one byte per pixel
+  (`0x10`), the way LDS sends its 2.5D images. On a machine without it (a galvo) such a layer is refused
+  before anything burns.
+  * **LP2:** its firmware scales the greys by the layer's power and reads every row correctly (from the
+    firmware, not yet burnt on one).
+  * **LP5: known firmware fault.** It burns left-to-right rows as they should be, but every right-to-left
+    row fires all its dots at the level of that row's *last* pixel (firmware 8.0.9; LDS' own 2.5D mode does
+    the same). So every other row is wrong: an image whose rows end in white loses every other row, one
+    whose rows end in a grey gets every other row burnt flat at that grey. A white margin on the right is
+    the gentler of the two. No file format the LP5 takes avoids it (`docs/protocol.md` §5.3). Its firmware
+    also ignores the print start's power on these rasters, so pyrograph writes the layer's power into the
+    pixels instead.
+
+The LP2 has a floor, which pyrograph leaves alone: it skips any dot whose share of the layer's power works
+out at about 15 % or less (`docs/protocol.md` §5.3). So on an LP2 a raster layer at power 15 or less burns
+nothing at all, dithered images and shapes included, and on a greyscale image the lighter greys drop out:
+at power 50, everything lighter than about grey 174. The LP5 skips its faintest dots too: at power 50,
+greys lighter than about 226.
+
+### Relief (deep engraving)
+
+A layer set to *Relief* is a deep engraving, cut in slices with the head stepping down between them:
+LightBurn's "3D Sliced" mode for how greys become slices, Design Space's "3D Relief Engraving" for how the
+slices are sent (`pyrograph.relief`). The layer list marks the layer *relief*.
+
+It is meant for a depth map: an image in *Greyscale* mode, prepared elsewhere, the darker the deeper and
+white never cut. Its greys are kept as they are, resampled nearest-neighbour, so placed with *1:1 pixels*
+every source pixel is one scan line's dot. Brightness and contrast at 0 leave the greys exactly as
+prepared; moved, they deepen or flatten the whole map. Anything else on the layer is cut to full depth
+where it is black: shapes, text, and a dithered or thresholded image's dots.
+
+The layer panel shows the slices instead of fill spacing:
+
+* *Slices* is how many times black is cut. The slices' thresholds are spread evenly from white to black,
+  as in LightBurn: a pixel of grey `g` is cut `(255 − g) / 255 × slices` times, rounded, so white is never
+  cut and mid grey about half the time. An image posterised to *Slices* + 1 levels (GIMP's Posterize)
+  gets exactly one level per slice; a smooth depth map works as it is, terraced into that many steps.
+  Slices beyond the image's darkest grey are left out. (Design Space differs: one slice per grey step
+  below white, so its images keep their greys just under 255.)
+* *Slice height* is how far the head goes down after each slice, in whole 0.01 mm, up to 1 mm. The top
+  line says how deep all the slices go. At 0 ("head stays") the head doesn't move at all, as LightBurn
+  does on a galvo, and the depth comes from the slices alone.
+* *Angle step* turns the scan direction from one slice to the next (45° as in Design Space).
+* *Resolution* is the distance between scan lines, one per dot, as in Design Space.
+* Power and speed are the same for every slice. *Passes* repeats each slice, but only at slice height 0:
+  the machine repeats a whole file, the lift's move included, so with a slice height a second pass would
+  also step down a second time, and that is refused.
+
+On the canvas each image is drawn as the depths it will be cut to, from untouched white to full-depth
+black in as many steps as there are slices.
+
+Engraving sends one slice at a time, the largest first, as Design Space does: its lines as a G-code file
+ending with `M3021` (down a slice height), started and waited for, then the next; the last slice ends
+with `M3020`, back up by everything. At slice height 0 neither is written. The progress bar says which
+slice is burning. If the job stops in between, stopped from the panel or failed, the head is brought back
+up by the slices that finished, with a file holding only the `M3020`, and the panel says so; if even that
+fails, it says how far down the head is. Only a machine with G-code files and a lift (the LP5) can do this;
+the command line refuses relief layers.
+
 ## The layer list
 
 Each layer opens to list its objects, in the document's order: the first is the bottom of the stack, the
@@ -151,6 +260,22 @@ entirely, which changes the settings they burn with. Dragging a layer row reorde
 is a `MoveObject` or `MoveLayer` command; the tree never moves its own items, it is rebuilt from the
 document. Objects on a hidden layer, and locked ones, are listed greyed out and cannot be selected, as on
 the canvas.
+
+## What a machine can't do
+
+Before anything burns, the worker asks the machine's profile whether it can burn the document at all
+(`DeviceProfile.cannot_engrave`), and refuses the whole job if not, the way it refuses a motif off the
+bed: a relief layer on a machine without a lift, or a layer asking for a laser the machine doesn't have
+(an LP5 document's infrared layer on an LP2). Found only when the job reached that layer, the layers
+above it would already be burnt. The command line asks the same.
+
+What a machine does another way is no reason to refuse: an LP2 burns a vector layer as a raster. A
+machine that doesn't report its lasers (a galvo) takes any layer's.
+
+The layer panel offers a laser picker where there is a choice, and also where the layer asks for a laser
+the connected machine lacks: it then shows "1064 nm — not on this machine" with nothing picked, so the
+layer can be switched to one of the machine's lasers there. Until one is picked, editing the layer's other
+settings leaves its laser alone.
 
 ## Laser alignment
 

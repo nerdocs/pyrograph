@@ -205,11 +205,13 @@ def test_a_laser_or_frequency_the_machine_lacks_is_refused_before_uploading(png_
     assert device.driver.transport.uploads == [], "nothing may reach the machine"
 
 
-def test_a_one_laser_machine_fires_its_laser_whatever_the_layer_says(device, job):
+def test_a_one_laser_machine_refuses_a_layer_asking_for_another_laser(device, job):
+    """An LP5 infrared layer carries infrared settings; an LP2 must not fire them with its blue laser."""
     from dataclasses import replace
 
-    device.run(replace(job, params=replace(job.params, laser_nm=1064)))
-    assert _print_start(device) == (0, 60)
+    with pytest.raises(ValueError, match="no 1064 nm laser; it has 450 nm"):
+        device.run(replace(job, params=replace(job.params, laser_nm=1064)))
+    assert device.driver.transport.uploads == [], "nothing may reach the machine"
 
 
 def test_the_lp5_profile_offers_both_lasers_and_named_resolutions():
@@ -217,7 +219,7 @@ def test_the_lp5_profile_offers_both_lasers_and_named_resolutions():
     assert LP5.laser(1064).frequency_khz == (26, 60)
     assert LP5.laser(450).frequency_khz is None
     assert [name for name, _dpi in LP5.dpi_presets] == ["1K", "2K", "4K", "8K"]
-    assert LP2.lasers == (), "nothing to choose on a one-laser machine"
+    assert [laser.wavelength_nm for laser in LP2.lasers] == [450], "listed, so other lasers can be refused"
 
 
 def test_an_lp5_gets_its_rasters_packed_and_an_lp2_does_not(png_bytes, job):
@@ -233,6 +235,40 @@ def test_an_lp5_gets_its_rasters_packed_and_an_lp2_does_not(png_bytes, job):
     lp2.run(job)
     upload = lp2.driver.transport.uploads[-1]
     assert upload[0] == 0x10 and len(upload) == 64 + job.raster.width * job.raster.height
+
+
+def _grey_job(greys=(0, 64, 128, 192, 255)):
+    import io
+
+    from PIL import Image
+
+    ramp = Image.new("L", (len(greys), 1))
+    ramp.putdata(list(greys))
+    buffer = io.BytesIO()
+    ramp.save(buffer, format="PNG")
+    pitch = 25.4 / 254.0  # one source pixel per dot
+    image = ImageObject(data=buffer.getvalue(), width_mm=len(greys) * pitch, height_mm=pitch, mode="greyscale")
+    return build_raster_job(Document(layers=[Layer(objects=[image])]), 0)
+
+
+def test_an_lp2_gets_a_greyscale_image_as_its_greys():
+    """Firmware 3.16 fires each dot of a 0x10 raster at its grey's share of print start's power."""
+    job = _grey_job()
+    assert job.greys and list(job.raster.payload) == [0, 64, 128, 192, 255]
+    lp2 = LaserPeckerDevice.mock()
+    lp2.run(job)
+    upload = lp2.driver.transport.uploads[-1]
+    assert upload[0] == 0x10 and list(upload[64:]) == [0, 64, 128, 192, 255]
+
+
+def test_an_lp5_gets_greys_unpacked_with_the_layers_power_in_the_pixels():
+    """As LDS sends its 2.5D images: 0x10, whose greys an LP5 fires at 255 − pixel, ignoring print start's power."""
+    lp5 = LaserPeckerDevice(LaserPecker(_reporting_version(800)))
+    job = _grey_job()
+    job.params.power = 50  # black fires at output 128 of 255, a grey at its share of that
+    lp5.run(job)
+    upload = lp5.driver.transport.uploads[-1]
+    assert upload[0] == 0x10 and list(upload[64:]) == [127, 159, 191, 223, 255]
 
 
 def test_an_open_guard_blocks_jobs_without_reading_as_an_error():
@@ -328,7 +364,7 @@ def test_a_layer_is_traced_unless_it_holds_an_image_or_is_forced_to_raster(png_b
     shapes = _shapes_document().layers[0]
     assert not LP5.runs_raster(shapes)
     assert LP2.runs_raster(shapes)  # no vector mode at all
-    shapes.params.force_raster = True
+    shapes.params.burn_as = "raster"
     assert LP5.runs_raster(shapes)
     image = Layer(objects=[ImageObject(data=png_bytes, width_mm=5.0, height_mm=5.0)])
     assert LP5.runs_raster(image)
@@ -402,3 +438,32 @@ def test_the_lp5_safe_zone_is_lds_rounded_rectangle():
 def test_a_box_is_in_the_safe_zone_only_if_all_four_corners_are():
     assert LP5.box_in_safe_zone(Rect(60, 80, 5, 5))
     assert not LP5.box_in_safe_zone(Rect(20, 0, 120, 160)), "the whole best area reaches the corners"
+
+
+def test_what_a_machine_cannot_engrave_is_found_before_anything_burns():
+    from dataclasses import replace
+
+    from pyrograph.document import ImageObject
+
+    def document(laser_nm=450, mode="dither", **params):
+        image = ImageObject(data=b"", width_mm=5.0, height_mm=5.0, mode=mode)
+        return Document(layers=[Layer(name="L", params=LaserParams(laser_nm=laser_nm, **params), objects=[image])])
+
+    assert LP5.cannot_engrave(document(1064)) == ""
+    assert LP5.cannot_engrave(document(burn_as="relief")) == ""
+    assert "1064 nm laser" in LP2.cannot_engrave(document(1064))
+    assert "cannot engrave in relief" in LP2.cannot_engrave(document(burn_as="relief"))
+    assert "set its passes to 1" in LP5.cannot_engrave(document(burn_as="relief", passes=2))
+    assert LP5.cannot_engrave(document(burn_as="relief", passes=2, slice_height_mm=0.0)) == "", "the head stays"
+    assert LP5.cannot_engrave(document(passes=2)) == "", "passes are passes on a raster"
+    assert LP5.cannot_engrave(document(mode="greyscale", burn_as="relief")) == "", "a depth map"
+    assert LP5.cannot_engrave(document(mode="greyscale")) == "", "greys as power, as LDS' 2.5D sends them"
+    assert LP2.cannot_engrave(document(mode="greyscale")) == "", "the LP2 burns greys as power"
+    assert "cannot burn greys on a raster layer" in replace(LP5, grey_raster=False).cannot_engrave(
+        document(mode="greyscale")
+    )
+    hidden = document(1064)
+    hidden.layers[0].visible = False
+    assert LP2.cannot_engrave(hidden) == "", "a hidden layer doesn't burn"
+    unknown = replace(LP2, lasers=())
+    assert unknown.cannot_engrave(document(1064)) == "", "a machine that doesn't say takes any laser"
