@@ -2032,3 +2032,49 @@ def test_brightness_in_the_properties_panel_is_one_undoable_edit(window):
     assert window.document.object(image.id).brightness == 40
     window.undo()
     assert window.document.object(image.id).brightness == 0
+
+
+def test_threshold_mode_from_the_properties_panel_redraws_the_dots(window):
+    image = ImageObject(data=_grey_png(), width_mm=10.0, height_mm=10.0)
+    window.document.layers[0].objects = [image]
+    window.canvas.rebuild()
+    window.canvas.set_selection([image.id])
+    panel = window.properties
+    assert not panel._image_form.isRowVisible(panel._threshold_row), "a threshold only matters in its mode"
+    panel.mode.setCurrentIndex(panel.mode.findData("threshold"))
+    panel.mode.activated.emit(panel.mode.currentIndex())
+    assert window.document.object(image.id).mode == "threshold"
+    assert panel._image_form.isRowVisible(panel._threshold_row)
+
+    def dark_rows() -> int:
+        """How many rows of the drawn image burn. The image is a top-to-bottom gradient, so a threshold
+        cuts it into whole rows, where dithering would scatter dots through every row."""
+        shown = window.canvas._items[image.id].pixmap().toImage()
+        rows = [{shown.pixelColor(x, y).value() for x in range(shown.width())} for y in range(shown.height())]
+        assert all(len(row) == 1 for row in rows), "dithered, not thresholded"
+        return sum(row == {0} for row in rows)
+
+    at_middle = dark_rows()
+    assert 0 < at_middle < window.canvas._items[image.id].pixmap().height()
+    panel.threshold.setValue(10)
+    panel._apply_settled()
+    assert window.document.object(image.id).threshold == 10
+    assert dark_rows() < at_middle, "the canvas did not redraw for the new threshold"
+    window.undo()
+    window.undo()
+    assert window.document.object(image.id).mode == "dither"
+
+
+def test_one_to_one_pixels_sizes_the_image_to_its_layer_resolution(window):
+    image = ImageObject(data=_grey_png(), width_mm=10.0, height_mm=10.0, transform=Transform.translate(50.01, 50))
+    window.document.layers[0].objects = [image]
+    window.document.layers[0].params.dpi = 508.0
+    window.canvas.rebuild()
+    window.canvas.set_selection([image.id])
+    window.properties.pixel_for_pixel.click()
+    box = window.document.object(image.id).bounds()
+    dot = 25.4 / 508.0
+    assert (box.width, box.height) == pytest.approx((40 * dot, 40 * dot)), "40 source pixels, one dot each"
+    assert box.x / dot == pytest.approx(round(box.x / dot))
+    window.undo()
+    assert window.document.object(image.id).bounds().width == pytest.approx(10.0)

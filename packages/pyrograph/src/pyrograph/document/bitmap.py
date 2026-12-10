@@ -16,6 +16,8 @@ from .geometry import Rect, Transform
 from .layer import LAYER_COLOURS, Layer
 from .objects import ImageObject
 
+MM_PER_INCH = 25.4
+
 DEFAULT_SIZE_MM = 50.0
 """How long the longer side of an imported image is when its file doesn't say how big it is meant to be."""
 
@@ -59,6 +61,45 @@ def image_object(data: bytes, area: Rect, name: str = "") -> ImageObject:
     y = area.y + (area.height - height_mm) / 2
     return ImageObject(
         name=name, data=data, width_mm=width_mm, height_mm=height_mm, transform=Transform.translate(x, y)
+    )
+
+
+def source_size(obj: ImageObject) -> tuple[int, int]:
+    """The image's size in pixels, turned as its EXIF data says — the way it is placed and burnt."""
+    from PIL import ImageOps
+
+    with obj.pil_image() as image:
+        return ImageOps.exif_transpose(image).size
+
+
+def pixel_for_pixel(obj: ImageObject, dpi: float) -> Transform | None:
+    """The change that makes each of the image's pixels exactly one dot at ``dpi`` and lines them up with
+    the dot grid, to apply on top of its placement (:class:`~pyrograph.document.TransformObject`).
+
+    For an image whose dots were decided elsewhere — a pre-dithered picture, pixel art, a depth map — and
+    meant to burn without being resampled. The grid is the device's own, counted from the bed's origin, so
+    two images placed this way line up with each other too. The image keeps its top-left corner, to the
+    nearest dot, and any mirroring or quarter turn. ``None`` for an image turned by any other angle: its
+    pixels cannot sit on the grid.
+    """
+    width_px, height_px = source_size(obj)
+    # Source pixels → document millimetres, as render_image places them.
+    placed = Transform.scale(obj.width_mm / width_px, obj.height_mm / height_px).then(obj.transform)
+    tolerance = 1e-9 * max(abs(placed.a), abs(placed.b), abs(placed.c), abs(placed.d))
+    if abs(placed.b) <= tolerance and abs(placed.c) <= tolerance:
+        across, down = abs(placed.a), abs(placed.d)  # pixel columns run along x
+    elif abs(placed.a) <= tolerance and abs(placed.d) <= tolerance:
+        across, down = abs(placed.c), abs(placed.b)  # a quarter turn: pixel rows run along x
+    else:
+        return None
+    dot = MM_PER_INCH / dpi
+    box = obj.bounds()
+    x = round(box.x / dot) * dot
+    y = round(box.y / dot) * dot
+    return (
+        Transform.translate(-box.x, -box.y)
+        .then(Transform.scale(dot / across, dot / down))
+        .then(Transform.translate(x, y))
     )
 
 

@@ -156,6 +156,16 @@ The properties panel's *Image* box has brightness and contrast, −100…100, as
 the other fields, a change applies once it has settled, or when the slider is let go, so a drag is one undo
 step.
 
+Its *Mode* is Dither or Threshold. Dither resamples bicubic and spreads dots to imitate greys, for
+photographs. Threshold burns every pixel darker than its threshold (0–255, shown only in that mode) and
+nothing else, and resamples nearest-neighbour, as Design Space does for every image: no pixel is invented,
+so an image dithered in another program keeps its dots. *1:1 pixels* sizes the selected images so each
+source pixel is one dot at its own layer's resolution, and moves the top-left corner to the nearest dot of
+the machine's grid, counted from the bed's origin (`document.bitmap.pixel_for_pixel`). Placed that way, a
+Threshold image burns pixel for pixel as drawn. Mirroring and quarter turns are kept; an image turned by
+any other angle has no way onto the grid and is left as it is. Changing the layer's resolution afterwards
+undoes the fit, so press it again.
+
 ## The layer list
 
 Each layer opens to list its objects, in the document's order: the first is the bottom of the stack, the

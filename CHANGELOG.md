@@ -83,6 +83,14 @@
   the job's own rendering: what the canvas shows is what is sent.
 - Dithering is Pillow's Floyd–Steinberg everywhere (C instead of pure Python): fast enough to redraw live.
   Each image is dithered on its own before the layer's paths are drawn over it.
+- Image mode Threshold, beside Dither: every pixel darker than the threshold (0–255, default 128 as in
+  Design Space's "Black" mode) burns and nothing else, resampled nearest-neighbour so no grey is invented.
+  For an image dithered in another program, or crisp line art.
+- "1:1 pixels" in the properties panel sizes an image so each of its pixels is one dot at its layer's
+  resolution and snaps it to the machine's dot grid; a pre-dithered image in Threshold mode then burns
+  exactly as drawn. Mirroring and quarter turns are kept; an image at any other angle is left alone.
+- A job's origin no longer lands one dot early when its position sits exactly on the dot grid (float
+  noise in `int(x × dpi / 25.4)`).
 
 ## 0.2.0 — 2026-12-06
 

@@ -20,20 +20,23 @@ from .commands import (
     TransformObject,
     UndoStack,
 )
-from .bitmap import IMAGE_FILES, BitmapImportError, add_image, image_object
+from .bitmap import IMAGE_FILES, BitmapImportError, add_image, image_object, pixel_for_pixel, source_size
 from .document import Document
 from .geometry import Close, CubicTo, LineTo, MoveTo, Path, Point, Rect, Transform
 from .layer import LAYER_COLOURS, LaserParams, Layer
-from .objects import DocumentObject, FontWeights, ImageObject, PathObject, TextObject, font_weights, new_id
+from .objects import IMAGE_MODES, DocumentObject, FontWeights, ImageObject, PathObject, TextObject, font_weights, new_id
 from .serialize import PygLoad, load_pyg, save_pyg
 from .svg import SvgImport, SvgImportError, import_svg
 
 __all__ = [
     "IMAGE_FILES",
+    "IMAGE_MODES",
     "LAYER_COLOURS",
     "BitmapImportError",
     "add_image",
     "image_object",
+    "pixel_for_pixel",
+    "source_size",
     "AddLayer",
     "AddObject",
     "Close",

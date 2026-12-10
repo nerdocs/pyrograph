@@ -96,6 +96,18 @@ class ImageObject(DocumentObject):
     contrast: float = 0.0
     """Stretches (+) or flattens (−) the image's tones around mid grey before it is dithered, −100…100."""
 
+    mode: str = "dither"
+    """How the image's greys become dots: one of :data:`IMAGE_MODES`.
+
+    ``dither`` spreads dots to imitate the greys (Floyd–Steinberg), for photographs. ``threshold`` burns
+    every pixel darker than :attr:`threshold` and nothing else, for an image whose dots were already decided
+    elsewhere: a pre-dithered picture or crisp line art. It is resampled nearest-neighbour, so placed one
+    source pixel per dot (:func:`~pyrograph.document.bitmap.pixel_for_pixel`) it burns exactly as drawn.
+    """
+
+    threshold: int = 128
+    """In ``threshold`` mode, pixels darker than this burn (0…255). Design Space's "Black" mode uses 128."""
+
     def local_path(self) -> Path:
         return Path.rect(0.0, 0.0, self.width_mm, self.height_mm)
 
@@ -127,6 +139,10 @@ class ImageObject(DocumentObject):
     def file_extension(self) -> str:
         """The extension that matches ``data``'s own format, for the file it is stored in."""
         return image_extension(self.data)
+
+
+IMAGE_MODES = ("dither", "threshold")
+"""The values :attr:`ImageObject.mode` can take."""
 
 
 _EXTENSIONS = {"PNG": "png", "JPEG": "jpg", "BMP": "bmp", "WEBP": "webp", "GIF": "gif", "TIFF": "tif"}

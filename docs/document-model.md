@@ -11,7 +11,7 @@ what makes it testable without hardware — and what keeps a later GUI change fr
 * **Laser parameters live on the layer**, as in LightBurn and the vendor software. An object inherits the
   settings of the layer it sits in; moving it to another layer is how you change how it burns.
 * **Objects store their source, never a derivative.** `ImageObject` keeps the original bitmap (PNG, JPEG,
-  …, byte for byte) plus its `brightness` and `contrast`; the dither result depends on those, the DPI and
+  …, byte for byte) plus its `brightness`, `contrast`, `mode` and `threshold`; the dots depend on those, the DPI and
   the target size, and would degrade a little on every resize. It is worked out whenever it is needed: by
   the job, and by the canvas, which draws an image on a raster layer as the dots it will burn.
 * **Every mutation goes through a command.** The document is only ever changed through a `Command`, so undo
@@ -129,8 +129,9 @@ job), `use`, clipping, masks, gradients. Rounded rectangle corners are ignored.
 `pyrograph.job.build_raster_job(document, layer_index)` is the only place where millimetres become pixels.
 The layer's DPI decides the raster size, the layer's bounding box decides the origin, the layer's parameters
 ride along unchanged. Paths are stroked at the layer's `line_width_mm` — a laser follows outlines, it does
-not fill them. Each image is placed, given its brightness and contrast, and dithered on its own on the
-layer's pixel grid (`render_image`, Pillow's Floyd–Steinberg), then the paths are drawn over it; the canvas
+not fill them. Each image is placed, given its brightness and contrast, and turned into dots on its own on
+the layer's pixel grid (`render_image`: bicubic and Pillow's Floyd–Steinberg in Dither mode,
+nearest-neighbour and a plain threshold in Threshold mode), then the paths are drawn over it; the canvas
 calls the same function, so what it shows is exactly what is sent. `build_vector_job` is its counterpart for a layer that is traced rather than rasterised
 (see "Filling an area on a machine that cannot raster" below, and `docs/architecture.md`).
 

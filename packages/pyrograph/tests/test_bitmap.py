@@ -1,4 +1,4 @@
-"""Importing bitmap files, and how their brightness and contrast reach the burn."""
+"""Importing bitmap files, and how their mode, brightness and contrast reach the burn."""
 
 import io
 
@@ -20,6 +20,7 @@ from pyrograph.document import (
     add_image,
     image_object,
     load_pyg,
+    pixel_for_pixel,
     save_pyg,
 )
 from pyrograph.job import build_raster_job, layer_box, render_image
@@ -141,3 +142,79 @@ def test_brightness_contrast_and_the_original_format_survive_saving(tmp_path):
     assert f"images/{obj.id}.jpg" in zipfile.ZipFile(path).namelist()
     loaded = load_pyg(path).document.layers[0].objects[0]
     assert loaded.data == data and (loaded.brightness, loaded.contrast) == (12.0, -30.0)
+
+
+# ---------------------------------------------------------------- threshold mode and 1:1 placement
+
+
+def _noise(width: int, height: int, seed: int = 1):
+    """A pre-dithered image: every pixel black or white, no two neighbours predictable."""
+    import random
+
+    rng = random.Random(seed)
+    image = Image.new("L", (width, height))
+    image.putdata([rng.choice((0, 255)) for _ in range(width * height)])
+    return image
+
+
+def test_threshold_burns_exactly_the_pixels_darker_than_it():
+    ramp = Image.new("L", (256, 1))
+    ramp.putdata(list(range(256)))
+    obj = ImageObject(data=_encode(ramp), width_mm=25.6, height_mm=0.1, mode="threshold", threshold=100)
+    _x, _y, dots = render_image(obj, obj.bounds(), 254.0)  # one source pixel per dot
+    assert list(dots.tobytes()) == [0] * 100 + [255] * 156
+
+
+@pytest.mark.parametrize("dpi", [254.0, 508.0, 846.66666, 1270.0])
+@pytest.mark.parametrize("turn", ["none", "mirrored", "quarter turn"])
+def test_a_pre_dithered_image_placed_one_pixel_per_dot_burns_exactly_as_drawn(dpi, turn):
+    source = _noise(37, 23)
+    extra = {"none": Transform(), "mirrored": Transform.scale(-1, 1), "quarter turn": Transform.rotate(90)}[turn]
+    obj = ImageObject(
+        data=_encode(source),
+        width_mm=13.7,  # deliberately not 1:1, and off the grid
+        height_mm=9.1,
+        mode="threshold",
+        transform=extra.then(Transform.translate(31.234, 47.891)),
+    )
+    obj.transform = obj.transform.then(pixel_for_pixel(obj, dpi))
+
+    expected = {"none": source, "mirrored": source.transpose(Image.Transpose.FLIP_LEFT_RIGHT),
+                "quarter turn": source.rotate(-90, expand=True)}[turn]
+    job = build_raster_job(Document(layers=[Layer(params=LaserParams(dpi=dpi), objects=[obj])]), 0)
+    assert (job.raster.width, job.raster.height) == expected.size
+    assert job.raster.payload == expected.tobytes()
+    dot = 25.4 / dpi
+    assert job.x_px == pytest.approx(obj.bounds().x / dot), "not on the device's dot grid"
+    assert job.x_px * dot == pytest.approx(obj.bounds().x)
+
+
+def test_one_pixel_per_dot_keeps_the_top_left_corner_to_the_nearest_dot():
+    obj = ImageObject(
+        data=_encode(_noise(10, 10)), width_mm=7.0, height_mm=7.0, transform=Transform.translate(30.03, 40)
+    )
+    obj.transform = obj.transform.then(pixel_for_pixel(obj, 254.0))
+    box = obj.bounds()
+    assert (box.x, box.y, box.width, box.height) == pytest.approx((30.0, 40.0, 1.0, 1.0))
+
+
+def test_one_pixel_per_dot_refuses_an_image_turned_at_an_angle():
+    obj = ImageObject(data=_encode(_noise(10, 10)), width_mm=5.0, height_mm=5.0, transform=Transform.rotate(30))
+    assert pixel_for_pixel(obj, 254.0) is None
+
+
+def test_threshold_resamples_without_inventing_greys():
+    """Scaled up, a hard edge stays hard: nearest-neighbour, not smoothing the threshold then cuts unevenly."""
+    halves = Image.new("L", (2, 1))
+    halves.putdata([0, 255])
+    obj = ImageObject(data=_encode(halves), width_mm=2.0, height_mm=0.1, mode="threshold", threshold=250)
+    _x, _y, dots = render_image(obj, obj.bounds(), 254.0)
+    assert list(dots.tobytes()) == [0] * 10 + [255] * 10
+
+
+def test_mode_and_threshold_survive_saving(tmp_path):
+    obj = ImageObject(data=_encode(_noise(4, 4)), width_mm=4.0, height_mm=4.0, mode="threshold", threshold=90)
+    path = tmp_path / "t.pyg"
+    save_pyg(Document(layers=[Layer(objects=[obj])]), path)
+    loaded = load_pyg(path).document.layers[0].objects[0]
+    assert (loaded.mode, loaded.threshold) == ("threshold", 90)

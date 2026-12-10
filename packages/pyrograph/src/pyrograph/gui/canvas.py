@@ -331,7 +331,7 @@ class CanvasView(QGraphicsView):
         pixels, at the layer's resolution. False if the image can't be decoded; the caller then draws it
         the plain way, which marks it as broken."""
         key = (obj.id, hash(obj.data), obj.transform, obj.width_mm, obj.height_mm, obj.brightness, obj.contrast,
-               box.x, box.y, dpi)
+               obj.mode, obj.threshold, box.x, box.y, dpi)
         cached = self._dithered.get(key)
         if cached is None:
             try:

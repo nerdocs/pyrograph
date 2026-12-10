@@ -29,8 +29,8 @@ missing from what exists; this file holds what does not exist yet at all.
 ## Images
 
 - Gamma and inversion next to brightness and contrast (those two are in the properties panel now).
-- A choice of dithering method (Floyd–Steinberg, ordered, halftone, threshold) per image; the canvas already
-  shows the dithered result live, so a method switch would show at once.
+- More dithering methods (ordered, halftone) beside Floyd–Steinberg and Threshold, the two image modes
+  that exist; the canvas shows the result live, so a method switch would show at once.
 - An image mode that sends grey levels instead of dots (an LP5 fires each dot at `255 − pixel`), like LDS'
   2.5D mode. Needs per-material testing to be useful.
 - Halftone / screen angle for photographic motifs — a laser resolves dots better than grey.

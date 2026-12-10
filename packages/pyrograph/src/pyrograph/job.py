@@ -38,11 +38,11 @@ class RasterJob:
     @property
     def x_px(self) -> int:
         """The origin in device pixels — what the raster header calls ``nx``."""
-        return max(0, int(self.x_mm * self.dpi / MM_PER_INCH))
+        return max(0, int(_on_grid(self.x_mm * self.dpi / MM_PER_INCH)))
 
     @property
     def y_px(self) -> int:
-        return max(0, int(self.y_mm * self.dpi / MM_PER_INCH))
+        return max(0, int(_on_grid(self.y_mm * self.dpi / MM_PER_INCH)))
 
     def shifted(self, dx: float, dy: float) -> "RasterJob":
         """The same job placed ``dx``, ``dy`` mm further on — to cancel a laser's offset."""
@@ -147,13 +147,26 @@ def layer_box(layer) -> Rect | None:
     return box
 
 
+def _on_grid(value: float) -> float:
+    """``value`` with float noise removed, so an edge that lies on a pixel boundary is floored or ceiled
+    onto that boundary and not the next one. An image placed one pixel per dot would otherwise gain a
+    blank row or column whenever ``29.999999999`` stood for 30."""
+    return round(value, 6)
+
+
 def render_image(obj: ImageObject, box: Rect, dpi: float):
-    """One image as it burns: placed, adjusted and dithered on the pixel grid of a layer covering ``box``.
+    """One image as it burns: placed, adjusted and turned into dots on the pixel grid of a layer covering
+    ``box``.
 
     Returns ``(x, y, image)``: an ``L`` image of 0 (burn) / 255 (skip) and where its top-left pixel sits in
     that layer's raster. The job pastes it there, and the canvas draws the very same pixels, so what the
-    canvas shows is what burns. The image is dithered on its own, before anything else in the layer is
+    canvas shows is what burns. The image becomes dots on its own, before anything else in the layer is
     drawn over it: strokes and fills are black and white already.
+
+    How depends on :attr:`~pyrograph.document.ImageObject.mode`. ``dither`` resamples bicubic, which keeps
+    a photograph's tones, and dithers. ``threshold`` resamples nearest-neighbour, the way Design Space
+    resamples every image, so no pixel is invented: placed one source pixel per dot it burns exactly as
+    drawn, and scaled it keeps hard edges instead of smearing them into greys for the threshold to cut.
     """
     from PIL import Image
 
@@ -161,10 +174,11 @@ def render_image(obj: ImageObject, box: Rect, dpi: float):
 
     scale = dpi / MM_PER_INCH
     bounds = obj.bounds()
-    x0 = max(0, math.floor((bounds.x - box.x) * scale))
-    y0 = max(0, math.floor((bounds.y - box.y) * scale))
-    x1 = max(x0 + 1, math.ceil((bounds.right - box.x) * scale))
-    y1 = max(y0 + 1, math.ceil((bounds.bottom - box.y) * scale))
+    x0 = max(0, math.floor(_on_grid((bounds.x - box.x) * scale)))
+    y0 = max(0, math.floor(_on_grid((bounds.y - box.y) * scale)))
+    x1 = max(x0 + 1, math.ceil(_on_grid((bounds.right - box.x) * scale)))
+    y1 = max(y0 + 1, math.ceil(_on_grid((bounds.bottom - box.y) * scale)))
+    exact = obj.mode == "threshold"
     source = obj.grey_image()
     pixels_to_mm = Transform.scale(obj.width_mm / source.width, obj.height_mm / source.height)
     # Source pixels → document millimetres → this region's pixels; Pillow wants the way back.
@@ -174,9 +188,12 @@ def render_image(obj: ImageObject, box: Rect, dpi: float):
         (x1 - x0, y1 - y0),
         Image.AFFINE,
         (back.a, back.c, back.e, back.b, back.d, back.f),
-        resample=Image.Resampling.BICUBIC,
+        resample=Image.Resampling.NEAREST if exact else Image.Resampling.BICUBIC,
         fillcolor=255,
     )
+    if exact:
+        limit = obj.threshold
+        return x0, y0, placed.point(lambda value: 0 if value < limit else 255)
     return x0, y0, dither_image(placed)
 
 

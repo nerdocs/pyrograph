@@ -125,6 +125,10 @@ def _object_json(obj: DocumentObject) -> dict:
             entry["brightness"] = obj.brightness
         if obj.contrast:
             entry["contrast"] = obj.contrast
+        if obj.mode != "dither":
+            entry["mode"] = obj.mode
+        if obj.threshold != 128:
+            entry["threshold"] = obj.threshold
     elif isinstance(obj, TextObject):
         entry.update(type="text", text=obj.text, font=obj.font_path, size_mm=obj.size_mm)
         if obj.letter_spacing_mm:
@@ -189,6 +193,8 @@ def _read_object(entry: dict, element: ET.Element, archive: zipfile.ZipFile) -> 
             height_mm=float(element.get("height", "0")),
             brightness=entry.get("brightness", 0.0),
             contrast=entry.get("contrast", 0.0),
+            mode=entry.get("mode", "dither"),
+            threshold=entry.get("threshold", 128),
         )
     if kind == "text":
         # The SVG holds the outline for other tools; the editable source comes from the JSON.

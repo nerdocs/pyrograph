@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPushButton,
     QSlider,
     QToolButton,
     QVBoxLayout,
@@ -46,6 +47,7 @@ from ..document import (
     Transform,
     TransformObject,
     font_weights,
+    pixel_for_pixel,
 )
 from . import fonts
 
@@ -176,17 +178,39 @@ class PropertiesPanel(QWidget):
         self._text_box = QGroupBox("Text")
         self._text_box.setLayout(text_form)
 
-        # Brightness and contrast: applied before dithering, so on a raster layer the canvas redraws the dots
-        # as they change. A slider for feel and a number for exactness, as for the text weight.
+        # How the greys become dots, and brightness and contrast before that: on a raster layer the canvas
+        # redraws the dots as they change. A slider for feel and a number for exactness, as for the text weight.
+        self.mode = QComboBox()
+        self.mode.addItem("Dither", "dither")
+        self.mode.addItem("Threshold", "threshold")
+        self.mode.setToolTip(
+            "Dither: spread dots to imitate the greys, for photographs.\n"
+            "Threshold: burn every pixel darker than the threshold, for an image already dithered elsewhere"
+            " or crisp line art. Resampled without smoothing, so no pixel is invented."
+        )
+        self.mode.activated.connect(self._apply_mode)
+        self.threshold, self._threshold_row = self._level_control(
+            "Pixels darker than this burn, lighter ones don't (0–255)", minimum=0, maximum=255, step=1
+        )
         self.brightness, brightness_row = self._level_control(
-            "Lighter (+) or darker (−) before dithering: more or fewer dots burn"
+            "Lighter (+) or darker (−) before the dots are made: more or fewer burn"
         )
         self.contrast, contrast_row = self._level_control(
-            "Spread (+) or flatten (−) the tones around mid grey before dithering"
+            "Spread (+) or flatten (−) the tones around mid grey before the dots are made"
         )
-        image_form = QFormLayout()
+        self.pixel_for_pixel = QPushButton("1:1 pixels")
+        self.pixel_for_pixel.setToolTip(
+            "Size the image so each of its pixels is one dot at its layer's resolution, and line it up with"
+            " the machine's dot grid. For an image whose dots were decided elsewhere: it then burns exactly"
+            " as drawn. Not for an image turned by anything but quarter turns."
+        )
+        self.pixel_for_pixel.clicked.connect(self._apply_pixel_for_pixel)
+        self._image_form = image_form = QFormLayout()
+        image_form.addRow("Mode", self.mode)
+        image_form.addRow("Threshold", self._threshold_row)
         image_form.addRow("Brightness", brightness_row)
         image_form.addRow("Contrast", contrast_row)
+        image_form.addRow("", self.pixel_for_pixel)
         self._image_box = QGroupBox("Image")
         self._image_box.setLayout(image_form)
 
@@ -202,6 +226,7 @@ class PropertiesPanel(QWidget):
             self.slant: lambda: self._apply_text_field(self.slant, "slant_deg"),
             self.brightness: lambda: self._apply_image_field(self.brightness, "brightness"),
             self.contrast: lambda: self._apply_image_field(self.contrast, "contrast"),
+            self.threshold: lambda: self._apply_image_field(self.threshold, "threshold", int),
         }
         for box, apply in self._appliers.items():
             box.valueChanged.connect(lambda _value, b=box: self._touch(b))
@@ -230,10 +255,13 @@ class PropertiesPanel(QWidget):
             box = obj.bounds() if box is None else box.union(obj.bounds())
         return box
 
-    def _level_control(self, tip: str):
-        """A −100…100 number with a slider beside it, kept in step, and the row that holds both."""
-        box = _spin(-100.0, 100.0, suffix="", decimals=0, step=5.0)
-        slider = QSlider(Qt.Orientation.Horizontal, minimum=-100, maximum=100, singleStep=5, pageStep=20)
+    def _level_control(self, tip: str, minimum: int = -100, maximum: int = 100, step: int = 5):
+        """A whole number from ``minimum`` to ``maximum`` with a slider beside it, kept in step, and the row
+        that holds both."""
+        box = _spin(float(minimum), float(maximum), suffix="", decimals=0, step=float(step))
+        slider = QSlider(
+            Qt.Orientation.Horizontal, minimum=minimum, maximum=maximum, singleStep=step, pageStep=4 * step
+        )
         for widget in (box, slider):
             widget.setToolTip(tip)
 
@@ -317,6 +345,8 @@ class PropertiesPanel(QWidget):
             images = self._images()
             if images:
                 # Several images with different settings show the first one's; only a change is applied.
+                self._show_mode(images)
+                self._put(self.threshold, images[0].threshold)
                 self._put(self.brightness, images[0].brightness)
                 self._put(self.contrast, images[0].contrast)
         finally:
@@ -495,11 +525,38 @@ class PropertiesPanel(QWidget):
         if box.value() != getattr(text, name):
             self._emit([SetObjectFields(text.id, {name: box.value()})])
 
-    def _apply_image_field(self, box: QDoubleSpinBox, name: str) -> None:
+    def _apply_image_field(self, box: QDoubleSpinBox, name: str, kind=float) -> None:
         if not self._take(box):
             return
-        value = box.value()
+        value = kind(box.value())
         self._emit([SetObjectFields(obj.id, {name: value}) for obj in self._images() if getattr(obj, name) != value])
+
+    def _show_mode(self, images: list) -> None:
+        """The images' mode, or none picked when they differ; the threshold only where it counts."""
+        modes = {obj.mode for obj in images}
+        self.mode.setCurrentIndex(self.mode.findData(modes.pop()) if len(modes) == 1 else -1)
+        self.mode.setPlaceholderText("several")
+        self._image_form.setRowVisible(self._threshold_row, any(obj.mode == "threshold" for obj in images))
+
+    def _apply_mode(self) -> None:
+        mode = self.mode.currentData()
+        if self._loading or mode is None:
+            return
+        self._emit([SetObjectFields(obj.id, {"mode": mode}) for obj in self._images() if obj.mode != mode])
+
+    def _apply_pixel_for_pixel(self) -> None:
+        """Place each selected image one source pixel per dot at its own layer's resolution. An image that
+        can't be decoded, or is turned by other than quarter turns, is left where it is."""
+        commands = []
+        for obj in self._images():
+            layer = self._document.layers[self._document.find(obj.id)[0]]
+            try:
+                change = pixel_for_pixel(obj, layer.params.dpi)
+            except Exception:  # not an image Pillow can read; the canvas already marks it as broken
+                continue
+            if change is not None and not change.is_identity:
+                commands.append(TransformObject(obj.id, change))
+        self._emit(commands)
 
     def _apply_font(self) -> None:
         """Switch to the file for the chosen family and style, falling back to the nearest cut it has."""
