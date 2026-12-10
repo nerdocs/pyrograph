@@ -2124,3 +2124,19 @@ def test_one_to_one_pixels_sizes_the_image_to_its_layer_resolution(window):
     assert box.x / dot == pytest.approx(round(box.x / dot))
     window.undo()
     assert window.document.object(image.id).bounds().width == pytest.approx(10.0)
+
+
+def test_the_job_label_stays_readable_while_the_bar_is_busy(window):
+    """A G-code job has no percentage, so the bar turns into a busy indicator, which most styles draw
+    without text; the label must not live in it."""
+    from pyrograph.gui.device import UNKNOWN
+
+    panel = window.device
+    panel._show_progress("engraving relief, slice 3 of 8 — 0:12", UNKNOWN)
+    assert panel.progress_text.isVisibleTo(panel) and panel.progress.isVisibleTo(panel)
+    assert panel.progress_text.text() == "engraving relief, slice 3 of 8 — 0:12"
+    assert panel.progress.maximum() == 0, "busy"
+    panel._show_progress("uploading", 40)
+    assert panel.progress_text.text() == "uploading" and panel.progress.value() == 40
+    panel._show_progress("", 0)
+    assert not panel.progress_text.isVisibleTo(panel) and not panel.progress.isVisibleTo(panel)

@@ -668,6 +668,11 @@ class DevicePanel(QWidget):
         self.progress = QProgressBar(textVisible=True)
         self.progress.setFormat("%p%")
         self.progress.hide()
+        # What is happening, on its own line: a busy bar (no percentage, as on every G-code job) draws no
+        # text in most styles, so a label kept in the bar vanished for as long as the job burnt.
+        self.progress_text = QLabel()
+        self.progress_text.setWordWrap(True)
+        self.progress_text.hide()
 
         address_row = QHBoxLayout()
         address_row.setContentsMargins(0, 0, 0, 0)
@@ -703,6 +708,7 @@ class DevicePanel(QWidget):
         buttons.addWidget(self.pause_button)
         buttons.addWidget(self.abort_button)
         job.addLayout(buttons)
+        job.addWidget(self.progress_text)
         job.addWidget(self.progress)
         job_box = QGroupBox("Job")
         job_box.setLayout(job)
@@ -1046,14 +1052,15 @@ class DevicePanel(QWidget):
         self.state_text.setText(f"{status.state.value} {status.message}".strip())
 
     def _show_progress(self, label: str, percent: int) -> None:
+        """What the job is doing, above the bar, and how far it has come, in the bar where known."""
         self.progress.setVisible(bool(label))
+        self.progress_text.setVisible(bool(label))
+        self.progress_text.setText(label)
         if percent == UNKNOWN:
             # A range of 0..0 is Qt's busy indicator: the machine is working, it just cannot say how far.
             self.progress.setRange(0, 0)
-            self.progress.setFormat(label)
             return
         self.progress.setRange(0, 100)
-        self.progress.setFormat(f"{label} %p%")
         self.progress.setValue(percent)
 
     def _show_warning(self, message: str) -> None:

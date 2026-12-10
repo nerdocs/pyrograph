@@ -106,6 +106,9 @@
   stopped partway lifts the head back up. The canvas draws a relief layer's images as the depths they will be
   cut to. Burnt on an LP5 on plywood: 8 slices, each square cut by its slices, 45° between slices, the head
   down per slice and back up at the end.
+- The job's progress text sits above the bar instead of inside it. On a vector or relief job the machine
+  gives no percentage and the bar becomes a busy indicator, which most styles draw without text, so the
+  label ("engraving Logo, pass 2 of 3 — 0:42", "slice 3 of 8") vanished for as long as the job burnt.
 - A job's origin no longer lands one dot early when its position sits exactly on the dot grid (float
   noise in `int(x × dpi / 25.4)`).
 
