@@ -406,8 +406,25 @@ burnt the same, while a grey ramp burnt lighter patch by patch with both lasers)
 are skipped. LDS uses that only for its 2.5D mode: `image_to_relief_buf` (run the same way) returns real
 grey levels, and LDS turns compression off for it. Every other LDS image mode, "Grey" included, is dithered
 to 0/255 and sent packed, where print start's power applies. The driver can write a power into unpacked
-pixels (`imaging.with_dot_power`) for a future grey mode; ordinary LP5 images go packed. What the LP2 does
-with the byte is unknown.
+pixels (`imaging.with_dot_power`) for a future grey mode; ordinary LP5 images go packed.
+
+**The LP2 scales print start's power by the byte** (firmware 3.16, `0x0800d026`; emulated, not yet burnt
+on one, see the laserpecker-lp5 repo's `docs/lp2-firmware.md`). The job start turns power into a level,
+`trunc((power − 1) × 250 / 99 + 5)` (5 at power 1, 128 at 50, 254 at 100), and each dot fires at
+`trunc(level × (255 − value) / 255)` for the usual depth × 20 µs, or is skipped at 40 or less. Rows run
+both ways and both read correctly. So a grey is a share of the layer's power, and pyrograph sends a
+Greyscale image's greys as they are (`Model.grey_rasters`). Two consequences: at power 15 or less the
+level is at most 40, so an LP2 raster burns **nothing**, black included — dithered images too, since they
+also go as `0x10`; and at power 50, greys lighter than about 174 don't burn.
+
+**No file format carries greys on an LP5 cleanly** (firmware 8.0.9; the laserpecker-lp5 repo's
+`docs/relief-and-gcode-files.md`). `0x10` is broken on every right-to-left row (§7), and LDS' own 2.5D mode
+sends it all the same. `0x60` is one bit per dot. A `0x50` "grey line" format exists in the firmware but
+its runner never switches the laser on: burnt on an LP5, the job ran and nothing fired. An uploaded G-code
+file's `S` is overridden by print start's power. Only G-code streamed as text keeps `S` per line.
+pyrograph does what LDS does: an LP5's greyscale raster goes as `0x10`, with the layer's power written into
+the pixels (`imaging.with_dot_power`), and its right-to-left rows are wrong. Burnt with LDS' 2.5D mode on an
+LP5 (2026-12-10): in a band whose rows ended in white, every other row burnt nothing.
 
 The exact dither *kernel* inside the WASM is not bit-identical to a textbook Floyd-Steinberg: on a horizontal
 grey ramp roughly 30 % of the pixels differ, the WASM output being shifted by about one pixel. Only the
@@ -600,7 +617,8 @@ The driver sends LP5 rasters packed (`Model.packed_rasters`); the LP2 keeps `0x1
 * `w_state` values other than 0, 1, 2, 4 and 255.
 * Exact meaning of the `mode` byte in the raster header (export mode; only 0 observed for LP2).
 * Whether LP2 firmware accepts `0x60` (bit-packed) payloads — the version range suggests yes for ≥ 3.15.
-* What the LP2 does with print start's power and with grey bitmap values (the LP5 is measured, §5.3).
+* Whether an LP2 really burns nothing below power 16, and grey as a share of power, as its firmware says
+  (§5.3); no one has burnt it yet.
 * The line/fill format (6 bytes per line) has not been decoded; it is only needed for vector fills.
 * The path format (`0x30`), which LDS uses for LP5 vectors; G-code files (`0x20`) do the same job and are
   readable.

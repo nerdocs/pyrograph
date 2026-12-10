@@ -34,6 +34,10 @@ class RasterJob:
     y_mm: float
     dpi: float
     params: LaserParams
+    greys: bool = False
+    """The pixels are greys, each a share of the layer's power, rather than only 0 (burn) and 255 (skip):
+    the layer holds a ``greyscale`` image. Only a machine with
+    :attr:`~pyrograph.devices.DeviceProfile.grey_raster` can burn one."""
 
     @property
     def x_px(self) -> int:
@@ -263,21 +267,22 @@ def build_raster_job(
 
     Images are turned into dots one by one (:func:`render_image`); paths are stroked at their own
     ``stroke_width_mm``, or at the layer's ``line_width_mm`` where they carry none, and filled where asked.
-    A ``greyscale`` image would need each dot burnt at its own power, which no raster job carries yet, so
-    a layer holding one is refused (:meth:`~pyrograph.devices.DeviceProfile.cannot_engrave` says so
-    before anything burns).
+    A ``greyscale`` image keeps its greys, and so does the job (:attr:`RasterJob.greys`): everything else
+    on the layer is 0 or 255 already. Such a raster can't be packed, one bit per pixel.
     """
     from PIL import ImageOps
 
     layer = document.layers[layer_index]
-    if has_greys(layer):
-        raise ValueError(f"layer {layer.name!r} holds a greyscale image, which only a relief layer can burn yet")
+    greys = has_greys(layer)
+    if greys and packed:
+        raise ValueError(f"layer {layer.name!r} holds a greyscale image: its greys don't fit one bit per pixel")
     box = layer_box(layer)
     if box is None:
         return None
     canvas = layer_canvas(layer, box)
     width_px, height_px = canvas.size
-    canvas = canvas.point(lambda value: 0 if value < 128 else 255)
+    if not greys:
+        canvas = canvas.point(lambda value: 0 if value < 128 else 255)
     if inverse:
         canvas = ImageOps.invert(canvas)
     pixels = list(canvas.tobytes())
@@ -288,6 +293,7 @@ def build_raster_job(
         y_mm=box.y,
         dpi=layer.params.dpi,
         params=layer.params,
+        greys=greys,
     )
 
 

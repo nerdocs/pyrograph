@@ -90,8 +90,11 @@
   resolution and snaps it to the machine's dot grid; a pre-dithered image in Threshold mode then burns
   exactly as drawn. Mirroring and quarter turns are kept; an image at any other angle is left alone.
 - Image mode Greyscale: the greys are kept as they are, resampled nearest-neighbour, for an image whose
-  levels were prepared elsewhere. On a relief layer it is a depth map; on a raster layer it would need a
-  power per dot, which no raster job carries yet, so that is refused before anything burns.
+  levels were prepared elsewhere. On a relief layer it is a depth map. On a raster layer each dot burns at
+  its grey's share of the layer's power, sent one byte per pixel as LDS sends its 2.5D images: on an LP2
+  (from its firmware, not yet burnt on one), and on an LP5 with a known firmware fault — every
+  right-to-left row burns at the level of its last pixel, as LDS' 2.5D does. Elsewhere such a layer is
+  refused before anything burns.
 - A layer's *Burn as* — Auto, Raster or Relief — replaces the "Force raster" switch; older files'
   switch opens as Raster. An image's mode and its layer's *Burn as* are independent: every combination
   burns, or is refused up front.

@@ -107,7 +107,8 @@ class ImageObject(DocumentObject):
 
     ``greyscale`` keeps the greys, resampled nearest-neighbour so none is invented: for an image whose
     levels were prepared elsewhere. On a relief layer it is a depth map (:attr:`LaserParams.burn_as`). On a
-    raster layer each dot would burn at its own power, which no raster job carries yet.
+    raster layer each dot would burn at its own power, which only a machine with
+    :attr:`~pyrograph.devices.DeviceProfile.grey_raster` can do.
 
     How the layer burns is the layer's business, not the image's: every mode works on every kind of layer.
     """

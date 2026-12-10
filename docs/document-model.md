@@ -142,7 +142,8 @@ each pixel's grey into a number of slices, and makes each slice's scan lines whe
 (`docs/gui.md`, "Relief"). **How an image's greys reach the layer is the image's mode; how the layer burns
 them is the layer's.** Every combination means something: a Greyscale image on a relief layer is a depth
 map, a dithered one is cut to full depth where it has dots. A Greyscale image on a raster layer needs a
-power per dot, which no raster job carries yet, so that is refused before anything burns rather than
+power per dot, which only a machine with `DeviceProfile.grey_raster` can burn (the LaserPeckers, the LP5
+with a known firmware fault, `docs/gui.md`); elsewhere it is refused before anything burns rather than
 quietly dithered.
 
 The stroke width matters more than it looks. Measured on paper at power 30: a filled area comes out solid

@@ -31,10 +31,12 @@ missing from what exists; this file holds what does not exist yet at all.
 - Gamma and inversion next to brightness and contrast (those two are in the properties panel now).
 - More dithering methods (ordered, halftone) beside Floyd–Steinberg and Threshold; the canvas shows the
   result live, so a method switch would show at once.
-- Greyscale images on a raster layer, each dot burnt at its own power, like LDS' 2.5D mode: the image mode
-  exists (it is how a depth map goes on a relief layer), the burning doesn't. An LP5 fires each dot of an
-  unpacked raster at `255 − pixel` (`docs/protocol.md` §5.3), but its unpacked runner is broken on every
-  other row (§7).
+- Greyscale images on a raster layer of an LP5 without its firmware's broken right-to-left rows. They go
+  as `0x10`, as LDS' 2.5D does, and every other row is wrong (`docs/gui.md`). No other file format the LP5
+  takes carries a power per dot: `0x60` is one bit per dot, `0x50` never fires the laser (burnt
+  2026-12-10), and an uploaded G-code file's `S` is overridden by print start's power. The route left is
+  G-code streamed as text, where `S` counts per line, as LightBurn drives it: a different way of running a
+  job, worth it only if greys on an LP5 matter enough.
 - Halftone / screen angle for photographic motifs — a laser resolves dots better than grey.
 - **Relief: cleanup passes.** LightBurn's 3D Sliced mode has "Enable cleanup pass", "Clean after # of
   passes" and "Clean whole image": every N slices, a pass at low power, high frequency and a tighter line

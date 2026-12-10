@@ -37,18 +37,19 @@ def dot_output(power: int) -> int:
 
 
 def with_dot_power(raster: Raster, power: int) -> Raster:
-    """The raster with every burnt pixel written as the grey that fires at ``power`` percent.
+    """The raster with each pixel's darkness (``255 − pixel``) scaled to ``power`` percent: black fires at
+    :func:`dot_output`, a grey at its share of that, white not at all.
 
-    On an unpacked (``0x10``) raster an LP5 ignores print start's power and fires each dot at
-    ``255 − pixel`` (firmware 8.0.9; on the machine, a grey ramp stepped lighter patch by patch with both
-    lasers). Not used for ordinary images, which go to an LP5 packed and take print start's power
-    (``Model.packed_rasters``); kept for a grey-level mode like LDS' 2.5D. Blank pixels stay 255. Only for an
-    unpacked raster: a packed one has one bit per pixel and no room for a level.
+    For a machine that fires each dot of an unpacked (``0x10``) raster at ``255 − pixel`` and ignores print
+    start's power, as an LP5 does (``Model.pixel_power``; firmware 8.0.9, on the machine a grey ramp stepped
+    lighter patch by patch with both lasers): the layer's power then means what it means on an LP2, where the
+    firmware scales the greys by print start's power itself. Only for an unpacked raster: a packed one has
+    one bit per pixel and no room for a level.
     """
     if raster.packed:
         raise ValueError("a packed raster has no grey levels to carry a power")
-    burnt = 255 - dot_output(power)
-    payload = bytes(burnt if pixel < 255 else 255 for pixel in raster.payload)
+    full = dot_output(power)
+    payload = bytes(255 - round((255 - pixel) * full / 255) for pixel in raster.payload)
     return Raster(raster.width, raster.height, payload, packed=False)
 
 

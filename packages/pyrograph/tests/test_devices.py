@@ -237,6 +237,40 @@ def test_an_lp5_gets_its_rasters_packed_and_an_lp2_does_not(png_bytes, job):
     assert upload[0] == 0x10 and len(upload) == 64 + job.raster.width * job.raster.height
 
 
+def _grey_job(greys=(0, 64, 128, 192, 255)):
+    import io
+
+    from PIL import Image
+
+    ramp = Image.new("L", (len(greys), 1))
+    ramp.putdata(list(greys))
+    buffer = io.BytesIO()
+    ramp.save(buffer, format="PNG")
+    pitch = 25.4 / 254.0  # one source pixel per dot
+    image = ImageObject(data=buffer.getvalue(), width_mm=len(greys) * pitch, height_mm=pitch, mode="greyscale")
+    return build_raster_job(Document(layers=[Layer(objects=[image])]), 0)
+
+
+def test_an_lp2_gets_a_greyscale_image_as_its_greys():
+    """Firmware 3.16 fires each dot of a 0x10 raster at its grey's share of print start's power."""
+    job = _grey_job()
+    assert job.greys and list(job.raster.payload) == [0, 64, 128, 192, 255]
+    lp2 = LaserPeckerDevice.mock()
+    lp2.run(job)
+    upload = lp2.driver.transport.uploads[-1]
+    assert upload[0] == 0x10 and list(upload[64:]) == [0, 64, 128, 192, 255]
+
+
+def test_an_lp5_gets_greys_unpacked_with_the_layers_power_in_the_pixels():
+    """As LDS sends its 2.5D images: 0x10, whose greys an LP5 fires at 255 − pixel, ignoring print start's power."""
+    lp5 = LaserPeckerDevice(LaserPecker(_reporting_version(800)))
+    job = _grey_job()
+    job.params.power = 50  # black fires at output 128 of 255, a grey at its share of that
+    lp5.run(job)
+    upload = lp5.driver.transport.uploads[-1]
+    assert upload[0] == 0x10 and list(upload[64:]) == [127, 159, 191, 223, 255]
+
+
 def test_an_open_guard_blocks_jobs_without_reading_as_an_error():
     from pyrograph.devices.laserpecker import UNSAFE
 
@@ -423,7 +457,11 @@ def test_what_a_machine_cannot_engrave_is_found_before_anything_burns():
     assert LP5.cannot_engrave(document(burn_as="relief", passes=2, slice_height_mm=0.0)) == "", "the head stays"
     assert LP5.cannot_engrave(document(passes=2)) == "", "passes are passes on a raster"
     assert LP5.cannot_engrave(document(mode="greyscale", burn_as="relief")) == "", "a depth map"
-    assert "cannot burn greys on a raster layer" in LP5.cannot_engrave(document(mode="greyscale"))
+    assert LP5.cannot_engrave(document(mode="greyscale")) == "", "greys as power, as LDS' 2.5D sends them"
+    assert LP2.cannot_engrave(document(mode="greyscale")) == "", "the LP2 burns greys as power"
+    assert "cannot burn greys on a raster layer" in replace(LP5, grey_raster=False).cannot_engrave(
+        document(mode="greyscale")
+    )
     hidden = document(1064)
     hidden.layers[0].visible = False
     assert LP2.cannot_engrave(hidden) == "", "a hidden layer doesn't burn"

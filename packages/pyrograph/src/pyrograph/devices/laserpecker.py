@@ -9,6 +9,7 @@ from __future__ import annotations
 from laserpecker import models
 from laserpecker.device import IDENTIFY_TIMEOUT_S, LaserPecker
 from laserpecker.gcode import lift_gcode, vector_gcode
+from laserpecker.imaging import with_dot_power
 from laserpecker.protocol import ProtocolError, Query, Status, WorkMode, parse_name, print_start, query
 from laserpecker.transport import MockTransport, TransportError
 
@@ -68,6 +69,7 @@ def profile_for_model(model: models.Model) -> DeviceProfile:
         paths=model.gcode_files,
         # Relief goes the same way, with the lift moving between slices (M3020/M3021 in the file).
         relief=model.gcode_files,
+        grey_raster=model.grey_rasters,
         rotary=True,
         autofocus=True,
         depth_speeds=model.depth_speed_mm_s,
@@ -210,8 +212,14 @@ class LaserPeckerDevice:
         if isinstance(job, ReliefSlice):
             self._run_relief_slice(job, name, progress)
             return
+        raster = job.raster
+        if job.greys:
+            if not self.model.grey_rasters:
+                raise ValueError(f"{self.profile.name} cannot burn greys on a raster layer")
+            if self.model.pixel_power:  # print start's power is ignored: it goes into the pixels
+                raster = with_dot_power(raster, job.params.power)
         ltype, frequency = self._laser_settings(job.params.laser_nm, job.params.frequency_khz)
-        file_id = self.driver.upload_raster(job.raster, job.x_mm, job.y_mm, job.dpi, name, progress)
+        file_id = self.driver.upload_raster(raster, job.x_mm, job.y_mm, job.dpi, name, progress, greys=job.greys)
         self.driver.send(
             print_start(
                 file_id=file_id,

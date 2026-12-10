@@ -117,6 +117,11 @@ class DeviceProfile:
     """The device can cut a depth map in slices, moving its head down between them
     (:mod:`pyrograph.relief`)."""
 
+    grey_raster: bool = False
+    """The device can burn each dot of a raster at its own power, so a ``greyscale`` image can go on a
+    raster layer (:attr:`laserpecker.models.Model.grey_rasters`: the LP2, and the LP5 with its firmware's
+    broken right-to-left rows)."""
+
     rotary: bool = False
     autofocus: bool = False
 
@@ -173,8 +178,8 @@ class DeviceProfile:
 
     def cannot_engrave(self, document) -> str:
         """Why this machine can't burn ``document`` at all, or empty if it can: a relief layer without a
-        lift, or set to repeat slices that step down, a greyscale image on a raster layer (no raster job
-        carries a power per dot), or a layer asking for a laser it doesn't have.
+        lift, or set to repeat slices that step down, a greyscale image on a raster layer where dots can't
+        each have their own power, or a layer asking for a laser it doesn't have.
 
         Asked of the whole document before anything burns. Found only when a job reached the layer, every
         layer above it would already be burnt. What a machine can do another way is no reason: an LP2
@@ -192,7 +197,7 @@ class DeviceProfile:
                     f"relief layer {layer.name!r} moves the head between slices, so it burns each slice once; "
                     "set its passes to 1, or its slice height to 0"
                 )
-            if not is_relief(layer) and self.runs_raster(layer) and has_greys(layer):
+            if not self.grey_raster and not is_relief(layer) and self.runs_raster(layer) and has_greys(layer):
                 return (
                     f"layer {layer.name!r} holds a greyscale image, and the {self.name} cannot burn greys on a "
                     "raster layer; make it a relief layer, or set the image to Dither or Threshold"

@@ -89,6 +89,24 @@ class Model:
     of the row's *last* pixel. So half the rows burn a line or nothing. The ``0x60`` runner reads both
     directions correctly and applies print start's power. Measured on an LP5: packed squares burnt in both
     directions and at the power asked for. The LP2 keeps its unpacked rasters, which work."""
+    grey_rasters: bool = False
+    """Burns each dot of an unpacked (``0x10``) raster at its own strength, so a raster can carry greys.
+
+    The LP2 (firmware 3.16, ``0x0800d026``, emulated in the laserpecker-lp5 notes, not yet burnt): print
+    start's power becomes a level, ``trunc((power − 1) × 250 / 99 + 5)``, and each dot fires at
+    ``trunc(level × (255 − pixel) / 255)`` for the usual dwell, skipped at 40 or less, in both directions.
+    So a grey is a share of the layer's power, black the whole of it — and at power 15 or less nothing
+    burns.
+
+    The LP5 fires each dot at ``255 − pixel`` (:attr:`pixel_power`), as LDS' 2.5D mode uses it, but its
+    runner is broken on right-to-left rows: every dot of such a row fires at the level of the row's *last*
+    pixel (8.0.9, ``0x0802856c``; burnt with LDS' 2.5D: rows ending in white burnt nothing). Sent anyway, as
+    LDS sends it, since no other format it takes from a file carries a power per dot
+    (``docs/protocol.md`` §5.3, §7)."""
+
+    pixel_power: bool = False
+    """Fires each dot of an unpacked raster at ``255 − pixel`` and ignores print start's power, as an LP5
+    does, so the layer's power has to be written into the pixels (:func:`~laserpecker.imaging.with_dot_power`)."""
     safety_interlock: bool = False
     """Status error 1 ("not in a safe state") is known to mean an interlock is open, so no job may start.
 
@@ -160,6 +178,7 @@ LP2 = Model(
     dpi_names={254.0: "1K", 338.66666: "1.3K", 508.0: "2K"},
     lasers=(LaserSource(0, 450, 5),),
     packed_versions=((315, 349), (359, 369), (374, 399)),
+    grey_rasters=True,
     raster_speed=False,
     dot_dwell_us=20.0,
 )
@@ -176,6 +195,8 @@ LP5 = Model(
     dpi_names={254.0: "1K", 508.0: "2K", 846.66666: "4K", 1270.0: "8K"},
     lasers=(LaserSource(0, 450, 20), LaserSource(1, 1064, 20, frequency_khz=(26, 60))),
     packed_rasters=True,
+    grey_rasters=True,
+    pixel_power=True,
     safety_interlock=True,
     gcode_files=True,
     depth_speed_mm_s=LP5_DEPTH_SPEED_MM_S,

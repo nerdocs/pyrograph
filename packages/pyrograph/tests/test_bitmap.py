@@ -1,6 +1,7 @@
 """Importing bitmap files, and how their mode, brightness and contrast reach the burn."""
 
 import io
+from dataclasses import replace
 
 import pytest
 from PIL import Image
@@ -232,11 +233,15 @@ def test_greyscale_keeps_the_greys_exactly():
     assert list(greys.tobytes()) == [0, 100, 200, 255]
 
 
-def test_a_greyscale_image_is_not_burnt_as_dots_on_a_raster_layer():
-    """No raster job carries a power per dot yet; thresholding the greys would quietly ruin them."""
+def test_a_greyscale_image_keeps_its_greys_in_a_raster_job():
+    """Thresholding them would quietly ruin an image prepared elsewhere; they can't be packed either."""
     obj = ImageObject(data=_encode(Image.new("L", (4, 4), 100)), width_mm=4.0, height_mm=4.0, mode="greyscale")
-    with pytest.raises(ValueError, match="greyscale"):
-        build_raster_job(Document(layers=[Layer(objects=[obj])]), 0)
+    document = Document(layers=[Layer(objects=[obj])])
+    job = build_raster_job(document, 0)
+    assert job.greys and set(job.raster.payload) == {100}
+    assert not build_raster_job(Document(layers=[Layer(objects=[replace(obj, mode="dither")])]), 0).greys
+    with pytest.raises(ValueError, match="one bit per pixel"):
+        build_raster_job(document, 0, packed=True)
 
 def test_mode_and_threshold_survive_saving(tmp_path):
     obj = ImageObject(data=_encode(_noise(4, 4)), width_mm=4.0, height_mm=4.0, mode="threshold", threshold=90)
