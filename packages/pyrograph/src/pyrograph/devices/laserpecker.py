@@ -54,13 +54,12 @@ def profile_for_model(model: models.Model) -> DeviceProfile:
         height_mm=model.area_mm[1],
         dpi_steps=tuple(sorted(model.dpi_px)),
         dpi_presets=tuple((model.dpi_names[dpi], dpi) for dpi in sorted(model.dpi_names)),
-        # Only offered where there is a choice: a one-laser machine has nothing to pick.
+        # Listed on a one-laser machine too, so a layer asking for another laser can be refused; the layer
+        # panel only offers a choice where there is one.
         lasers=tuple(
             LaserOption(laser.wavelength_nm, f"{laser.wavelength_nm} nm", laser.frequency_khz)
             for laser in model.lasers
-        )
-        if len(model.lasers) > 1
-        else (),
+        ),
         best_area=Rect(*best) if best else None,
         safe_zone=zone,
         raster=True,
@@ -302,16 +301,15 @@ class LaserPeckerDevice:
     def _laser_settings(self, laser_nm: int, frequency_khz: int) -> tuple[int, int]:
         """The print start's laser type and frequency bytes for a layer, the way LDS fills them in.
 
-        Checked before anything is uploaded: a job must not start on a laser the layer did not ask for.
-        A one-laser machine fires its only laser whatever the layer says — an LP2 document drawn before
-        lasers could be chosen keeps working. A machine with a choice refuses a wavelength it lacks.
+        Checked before anything is uploaded: a job must not start on a laser the layer did not ask for, on
+        a one-laser machine too. An LP5 layer set to the infrared laser carries infrared settings, often
+        full power for metal, which an LP2 would otherwise fire with its blue laser. A document without a
+        laser setting loads as 450 nm, so an LP2's own documents are unaffected.
         """
         laser = self.model.laser(laser_nm)
         if laser is None:
-            if len(self.model.lasers) > 1:
-                have = ", ".join(f"{source.wavelength_nm} nm" for source in self.model.lasers)
-                raise ValueError(f"{self.profile.name} has no {laser_nm} nm laser; it has {have}")
-            laser = self.model.lasers[0]
+            have = ", ".join(f"{source.wavelength_nm} nm" for source in self.model.lasers)
+            raise ValueError(f"{self.profile.name} has no {laser_nm} nm laser; it has {have}")
         if laser.frequency_khz is None:
             return laser.type, models.DEFAULT_FREQUENCY_KHZ
         low, high = laser.frequency_khz

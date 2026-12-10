@@ -826,8 +826,16 @@ def test_the_layer_panel_offers_the_lp5_lasers_and_frequency_only_for_infrared(w
     assert window.document.layers[0].params.frequency_khz == 42
 
     window._machine_opened(LP2)
-    assert not form.isRowVisible(panel.laser)
     assert window.document.layers[0].params.laser_nm == 1064, "an LP2 must not rewrite the layer"
+    # The layer asks for a laser the LP2 lacks: the picker shows that, so it can be switched there.
+    assert form.isRowVisible(panel.laser) and panel.laser.currentIndex() == -1
+    assert "not on this machine" in panel.laser.placeholderText()
+    panel.power.setValue(33)
+    panel.power.editingFinished.emit()
+    assert window.document.layers[0].params.laser_nm == 1064, "another field must not pick a laser"
+    panel.laser.setCurrentIndex(panel.laser.findData(450))
+    assert window.document.layers[0].params.laser_nm == 450
+    assert not form.isRowVisible(panel.laser), "one laser, and the layer uses it: nothing to choose"
 
 
 def test_resolution_presets_jump_to_the_machines_steps(window):
@@ -2140,3 +2148,30 @@ def test_the_job_label_stays_readable_while_the_bar_is_busy(window):
     assert panel.progress_text.text() == "uploading" and panel.progress.value() == 40
     panel._show_progress("", 0)
     assert not panel.progress_text.isVisibleTo(panel) and not panel.progress.isVisibleTo(panel)
+
+
+def test_a_layer_asking_for_a_missing_laser_refuses_the_whole_job_up_front(app, png_bytes):
+    """An LP5 document with an infrared layer, on an LP2: nothing burns, not even the layers above it."""
+    from pyrograph.devices import LaserPeckerDevice
+    from pyrograph.gui.device import DeviceWorker
+
+    worker = DeviceWorker()
+    worker.device = LaserPeckerDevice.mock()  # an LP2
+    failures: list[str] = []
+    worker.failed.connect(failures.append)
+    document = Document(
+        layers=[
+            Layer(name="blue", objects=[ImageObject(data=png_bytes, width_mm=5.0, height_mm=5.0)]),
+            Layer(
+                name="Metal",
+                params=LaserParams(laser_nm=1064, power=100),
+                objects=[ImageObject(data=png_bytes, width_mm=5.0, height_mm=5.0)],
+            ),
+        ]
+    )
+    worker.engrave(document, "test")
+    assert worker.device.driver.transport.uploads == []
+    assert failures == [
+        "Not engraving: layer 'Metal' asks for the 1064 nm laser, and the LaserPecker 2 has 450 nm; pick one "
+        "of its lasers for that layer"
+    ]

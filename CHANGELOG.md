@@ -106,6 +106,11 @@
   stopped partway lifts the head back up. The canvas draws a relief layer's images as the depths they will be
   cut to. Burnt on an LP5 on plywood: 8 slices, each square cut by its slices, 45° between slices, the head
   down per slice and back up at the end.
+- A job asking for something the machine can't do is refused before anything burns, from the window and
+  the command line: a layer asking for a laser the machine doesn't have (an LP5 document's infrared layer
+  on an LP2, which used to burn it with the blue laser at the infrared layer's power), or a relief layer
+  without a lift. The layer panel shows the laser picker for such a layer, marked "not on this machine",
+  so it can be switched. Vector layers on an LP2 still burn, as rasters.
 - The job's progress text sits above the bar instead of inside it. On a vector or relief job the machine
   gives no percentage and the bar becomes a busy indicator, which most styles draw without text, so the
   label ("engraving Logo, pass 2 of 3 — 0:42", "slice 3 of 8") vanished for as long as the job burnt.

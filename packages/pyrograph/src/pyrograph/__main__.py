@@ -113,9 +113,9 @@ def cmd_frame(args) -> int:
 def cmd_engrave(args) -> int:
     document = _load(args.file)
     device = _open_device(args)
-    problem = device.profile.outside(document.bounds())
+    problem = device.profile.outside(document.bounds()) or device.profile.cannot_engrave(document)
     relief = [layer.name for layer in document.layers if layer.visible and is_relief(layer)]
-    if relief:
+    if relief and not problem:
         problem = f"relief layers ({', '.join(relief)}) are engraved from the window, not the command line"
     if problem:
         device.close()

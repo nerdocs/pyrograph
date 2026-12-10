@@ -776,8 +776,15 @@ class LayerPanel(QWidget):
         return self._machine.laser(self.laser.currentData())
 
     def _update_laser_rows(self) -> None:
-        """Show the laser picker only where there is a choice, and frequency only for a laser that takes one."""
-        self._form.setRowVisible(self.laser, self.laser.count() > 1)
+        """Show the laser picker where there is a choice, or where the layer asks for a laser the machine
+        doesn't have, so it can be switched; frequency only for a laser that takes one."""
+        layer = self._current_layer()
+        missing = (
+            layer is not None and self.laser.count() > 0 and self.laser.findData(layer.params.laser_nm) < 0
+        )
+        if missing:
+            self.laser.setPlaceholderText(f"{layer.params.laser_nm} nm — not on this machine")
+        self._form.setRowVisible(self.laser, self.laser.count() > 1 or missing)
         laser = self._selected_laser()
         takes_frequency = laser is not None and laser.frequency_khz is not None
         if takes_frequency:
@@ -822,9 +829,8 @@ class LayerPanel(QWidget):
         self.slice_angle_step.setValue(params.slice_angle_step)
         self.burn_as.setCurrentIndex(self.burn_as.findData(params.burn_as))
         self._update_mode_rows(self._document.layers[row])
-        index = self.laser.findData(params.laser_nm)
-        if index >= 0:
-            self.laser.setCurrentIndex(index)
+        # −1 where the machine lacks the layer's laser: the picker then shows that, not another layer's pick.
+        self.laser.setCurrentIndex(self.laser.findData(params.laser_nm))
         self._update_laser_rows()
         self.frequency.setValue(params.frequency_khz)
         self._mark_preset(params.dpi)
@@ -992,7 +998,8 @@ class LayerPanel(QWidget):
         )
         # Laser and frequency are only read where the machine offers them; otherwise the layer keeps
         # what it had, so connecting a one-laser machine does not quietly rewrite an LP5 document.
-        if self._form.isRowVisible(self.laser):
+        # Nothing picked means the layer's laser isn't on this machine: it stays until one is chosen.
+        if self._form.isRowVisible(self.laser) and self.laser.currentIndex() >= 0:
             params = replace(params, laser_nm=self.laser.currentData())
         if self._form.isRowVisible(self.frequency):
             params = replace(params, frequency_khz=self.frequency.value())

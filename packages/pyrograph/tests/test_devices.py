@@ -205,11 +205,13 @@ def test_a_laser_or_frequency_the_machine_lacks_is_refused_before_uploading(png_
     assert device.driver.transport.uploads == [], "nothing may reach the machine"
 
 
-def test_a_one_laser_machine_fires_its_laser_whatever_the_layer_says(device, job):
+def test_a_one_laser_machine_refuses_a_layer_asking_for_another_laser(device, job):
+    """An LP5 infrared layer carries infrared settings; an LP2 must not fire them with its blue laser."""
     from dataclasses import replace
 
-    device.run(replace(job, params=replace(job.params, laser_nm=1064)))
-    assert _print_start(device) == (0, 60)
+    with pytest.raises(ValueError, match="no 1064 nm laser; it has 450 nm"):
+        device.run(replace(job, params=replace(job.params, laser_nm=1064)))
+    assert device.driver.transport.uploads == [], "nothing may reach the machine"
 
 
 def test_the_lp5_profile_offers_both_lasers_and_named_resolutions():
@@ -217,7 +219,7 @@ def test_the_lp5_profile_offers_both_lasers_and_named_resolutions():
     assert LP5.laser(1064).frequency_khz == (26, 60)
     assert LP5.laser(450).frequency_khz is None
     assert [name for name, _dpi in LP5.dpi_presets] == ["1K", "2K", "4K", "8K"]
-    assert LP2.lasers == (), "nothing to choose on a one-laser machine"
+    assert [laser.wavelength_nm for laser in LP2.lasers] == [450], "listed, so other lasers can be refused"
 
 
 def test_an_lp5_gets_its_rasters_packed_and_an_lp2_does_not(png_bytes, job):
@@ -402,3 +404,28 @@ def test_the_lp5_safe_zone_is_lds_rounded_rectangle():
 def test_a_box_is_in_the_safe_zone_only_if_all_four_corners_are():
     assert LP5.box_in_safe_zone(Rect(60, 80, 5, 5))
     assert not LP5.box_in_safe_zone(Rect(20, 0, 120, 160)), "the whole best area reaches the corners"
+
+
+def test_what_a_machine_cannot_engrave_is_found_before_anything_burns():
+    from dataclasses import replace
+
+    from pyrograph.document import ImageObject
+
+    def document(laser_nm=450, mode="dither", **params):
+        image = ImageObject(data=b"", width_mm=5.0, height_mm=5.0, mode=mode)
+        return Document(layers=[Layer(name="L", params=LaserParams(laser_nm=laser_nm, **params), objects=[image])])
+
+    assert LP5.cannot_engrave(document(1064)) == ""
+    assert LP5.cannot_engrave(document(burn_as="relief")) == ""
+    assert "1064 nm laser" in LP2.cannot_engrave(document(1064))
+    assert "cannot engrave in relief" in LP2.cannot_engrave(document(burn_as="relief"))
+    assert "set its passes to 1" in LP5.cannot_engrave(document(burn_as="relief", passes=2))
+    assert LP5.cannot_engrave(document(burn_as="relief", passes=2, slice_height_mm=0.0)) == "", "the head stays"
+    assert LP5.cannot_engrave(document(passes=2)) == "", "passes are passes on a raster"
+    assert LP5.cannot_engrave(document(mode="greyscale", burn_as="relief")) == "", "a depth map"
+    assert "cannot burn greys on a raster layer" in LP5.cannot_engrave(document(mode="greyscale"))
+    hidden = document(1064)
+    hidden.layers[0].visible = False
+    assert LP2.cannot_engrave(hidden) == "", "a hidden layer doesn't burn"
+    unknown = replace(LP2, lasers=())
+    assert unknown.cannot_engrave(document(1064)) == "", "a machine that doesn't say takes any laser"

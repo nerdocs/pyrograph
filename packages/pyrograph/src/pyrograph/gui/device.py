@@ -361,7 +361,7 @@ class DeviceWorker(QObject):
         problem = (
             self.device.profile.outside(document.bounds())
             or self._off_bed_when_aligned(document)
-            or self._relief_unsupported(document)
+            or self.device.profile.cannot_engrave(document)
         )
         if problem:
             self.failed.emit(f"Not engraving: {problem}")
@@ -421,11 +421,6 @@ class DeviceWorker(QObject):
         finished; the one that was interrupted is assumed not to have reached its move.
         """
         layer = document.layers[index]
-        if not self.device.profile.relief:
-            raise ValueError(
-                f"the {self.device.profile.name} cannot engrave in relief, and layer {layer.name!r} holds a "
-                "relief image"
-            )
         job = build_relief_job(document, index)
         if job is None:
             return
@@ -468,21 +463,6 @@ class DeviceWorker(QObject):
                         f"brought back up ({error}). It is {lowered:g} mm below where it started: raise it "
                         "before the next job"
                     )
-
-    def _relief_unsupported(self, document: Document) -> str:
-        """Why the document's relief layers can't be burnt on this machine, or empty if they can.
-
-        Asked before the first layer burns, like the bed checks: found only when the loop reached the
-        relief layer, every layer above it would already be burnt by then.
-        """
-        if self.device.profile.relief:
-            return ""
-        relief = [layer.name for layer in document.layers if layer.visible and is_relief(layer)]
-        if not relief:
-            return ""
-        return f"the {self.device.profile.name} cannot engrave in relief, and {', '.join(map(repr, relief))} " + (
-            "is a relief layer" if len(relief) == 1 else "are relief layers"
-        )
 
     def _off_bed_when_aligned(self, document: Document) -> str:
         """Why a layer would leave the bed once shifted by its laser's alignment offset, or empty if none does.

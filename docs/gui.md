@@ -233,6 +233,22 @@ is a `MoveObject` or `MoveLayer` command; the tree never moves its own items, it
 document. Objects on a hidden layer, and locked ones, are listed greyed out and cannot be selected, as on
 the canvas.
 
+## What a machine can't do
+
+Before anything burns, the worker asks the machine's profile whether it can burn the document at all
+(`DeviceProfile.cannot_engrave`), and refuses the whole job if not, the way it refuses a motif off the
+bed: a relief layer on a machine without a lift, or a layer asking for a laser the machine doesn't have
+(an LP5 document's infrared layer on an LP2). Found only when the job reached that layer, the layers
+above it would already be burnt. The command line asks the same.
+
+What a machine does another way is no reason to refuse: an LP2 burns a vector layer as a raster. A
+machine that doesn't report its lasers (a galvo) takes any layer's.
+
+The layer panel offers a laser picker where there is a choice, and also where the layer asks for a laser
+the connected machine lacks: it then shows "1064 nm — not on this machine" with nothing picked, so the
+layer can be switched to one of the machine's lasers there. Until one is picked, editing the layer's other
+settings leaves its laser alone.
+
 ## Laser alignment
 
 A machine with two lasers frames with one of them (the LP5 frames in blue), and the other need not land in
