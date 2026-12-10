@@ -26,7 +26,6 @@ from PySide6.QtCore import QItemSelectionModel, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QCheckBox,
     QColorDialog,
     QComboBox,
     QDoubleSpinBox,
@@ -45,9 +44,8 @@ from PySide6.QtWidgets import (
 )
 
 from ..devices import DeviceProfile, LaserOption
-from ..job import wants_raster
+from ..job import is_relief, wants_raster
 from ..document import (
-    LAYER_COLOURS,
     AddLayer,
     CommandGroup,
     Document,
@@ -248,14 +246,38 @@ class LayerPanel(QWidget):
         )
         self.hatch_angle = QDoubleSpinBox(minimum=-90.0, maximum=90.0, decimals=0, suffix="°")
         self.hatch_angle.setToolTip("Which way those lines run; zero is horizontal")
+        self.relief_slices = QSpinBox(minimum=1, maximum=999)
+        self.relief_slices.setToolTip(
+            "How many slices, so how many times black is cut. The slices' thresholds are spread evenly from "
+            "white to black, as in LightBurn: white is never cut, mid grey about half the time. An image "
+            "posterised to slices + 1 levels gets one level per slice. Slices past the darkest grey in the "
+            "image are left out."
+        )
+        self.slice_height = QDoubleSpinBox(minimum=0.0, maximum=1.0, decimals=2, singleStep=0.01, suffix=" mm")
+        self.slice_height.setSpecialValueText("head stays")
+        self.slice_height.setToolTip(
+            "How far the head moves down after each slice, in whole 0.01 mm, the lift's smallest step. At 0 "
+            "it stays where it is and the depth comes from the slices alone; passes are then allowed."
+        )
+        self.slice_angle_step = QDoubleSpinBox(minimum=0.0, maximum=180.0, decimals=0, suffix="°")
+        self.slice_angle_step.setToolTip(
+            "How far the scan direction turns from one slice to the next, so their lines cross instead of "
+            "digging grooves. Design Space turns 45°."
+        )
         self.mode = QLabel()
         self.mode.setWordWrap(True)
-        self.force_raster = QCheckBox("Force raster")
-        self.force_raster.setToolTip(
-            "Burn this layer as a bitmap, darkening pixels, instead of tracing its outlines and hatching "
-            "its fills. A layer holding an image is always raster."
+        self.burn_as = QComboBox()
+        self.burn_as.addItem("Auto", "auto")
+        self.burn_as.addItem("Raster", "raster")
+        self.burn_as.addItem("Relief", "relief")
+        self.burn_as.setToolTip(
+            "Auto: outlines traced and fills hatched where the machine can; a layer holding an image is a "
+            "raster.\n"
+            "Raster: burnt as a bitmap, darkening pixels, shapes and text too.\n"
+            "Relief: a deep engraving, cut in slices with the head stepping down between them; the darker, "
+            "the deeper. A greyscale image is a depth map; anything else black is cut to full depth."
         )
-        self.force_raster.toggled.connect(lambda _on: self._apply_params())
+        self.burn_as.activated.connect(lambda _index: self._apply_params())
         self.laser = QComboBox()
         self.laser.setToolTip("Which laser burns this layer")
         self.laser.currentIndexChanged.connect(self._laser_changed)
@@ -282,6 +304,9 @@ class LayerPanel(QWidget):
             self.line_width,
             self.hatch,
             self.hatch_angle,
+            self.relief_slices,
+            self.slice_height,
+            self.slice_angle_step,
         )
         self._settle = QTimer(self, singleShot=True, interval=SETTLE_MS)
         self._settle.timeout.connect(self._apply_params)
@@ -291,8 +316,8 @@ class LayerPanel(QWidget):
 
         form = QFormLayout()
         self._form = form
-        form.addRow("Engraved as", self.mode)
-        form.addRow("", self.force_raster)
+        form.addRow("Burn as", self.burn_as)
+        form.addRow("", self.mode)
         form.addRow("Laser", self.laser)
         form.addRow("Frequency", self.frequency)
         form.addRow("Power", self.power)
@@ -305,6 +330,9 @@ class LayerPanel(QWidget):
         form.addRow("Line width", self.line_width)
         form.addRow("Fill spacing", self.hatch)
         form.addRow("Fill angle", self.hatch_angle)
+        form.addRow("Slices", self.relief_slices)
+        form.addRow("Slice height", self.slice_height)
+        form.addRow("Angle step", self.slice_angle_step)
         box = QGroupBox("Laser parameters")
         box.setLayout(form)
 
@@ -359,7 +387,7 @@ class LayerPanel(QWidget):
         self.current_changed.emit(row)
 
     def _layer_item(self, index: int, layer: Layer) -> QTreeWidgetItem:
-        kind = "raster" if self.is_raster(layer) else "vector"
+        kind = "relief" if is_relief(layer) else "raster" if self.is_raster(layer) else "vector"
         item = QTreeWidgetItem([f"{layer.name} ({len(layer.objects)}) · {kind}"])
         item.setIcon(0, _swatch(layer.colour))
         item.setData(0, ROLE, index)
@@ -519,12 +547,7 @@ class LayerPanel(QWidget):
         if self._document is None:
             return
         row = self.current_index
-        params = replace(self._document.layers[row].params) if row >= 0 else None
-        used = {layer.colour for layer in self._document.layers}
-        colour = next((c for c in LAYER_COLOURS if c not in used), LAYER_COLOURS[len(used) % len(LAYER_COLOURS)])
-        layer = Layer(name=self._new_name(), colour=colour)
-        if params is not None:
-            layer.params = params
+        layer = self._document.new_layer(self._new_name(), like=row)
         index = row + 1 if row >= 0 else len(self._document.layers)
         self._execute(AddLayer(layer, index), select=index)
 
@@ -774,7 +797,7 @@ class LayerPanel(QWidget):
         return self.tree.indexOfTopLevelItem(item.parent() or item)
 
     def _enable(self, on: bool) -> None:
-        for field in (*self._fields, self.laser, self.frequency, self.force_raster):
+        for field in (*self._fields, self.laser, self.frequency, self.burn_as):
             field.setEnabled(on)
         for button, _dpi in self._presets:
             button.setEnabled(on)
@@ -794,7 +817,10 @@ class LayerPanel(QWidget):
         self.line_width.setValue(params.line_width_mm)
         self.hatch.setValue(params.hatch_mm)
         self.hatch_angle.setValue(params.hatch_angle)
-        self.force_raster.setChecked(params.force_raster)
+        self.relief_slices.setValue(params.relief_slices)
+        self.slice_height.setValue(params.slice_height_mm)
+        self.slice_angle_step.setValue(params.slice_angle_step)
+        self.burn_as.setCurrentIndex(self.burn_as.findData(params.burn_as))
         self._update_mode_rows(self._document.layers[row])
         index = self.laser.findData(params.laser_nm)
         if index >= 0:
@@ -814,12 +840,26 @@ class LayerPanel(QWidget):
 
     def _mode_text(self, layer) -> str:
         machine = self._machine
+        if is_relief(layer):
+            if machine is not None and not machine.relief:
+                return f"Relief: the {machine.name} cannot engrave in relief"
+            params = layer.params
+            if params.slice_height_mm <= 0:
+                return (
+                    f"Relief: up to {params.relief_slices} slices, the head staying where it is, one scan "
+                    "line per dot at the resolution below"
+                )
+            deepest = params.relief_slices * params.slice_height_mm
+            return (
+                f"Relief: up to {params.relief_slices} slices of {params.slice_height_mm:g} mm, "
+                f"{deepest:g} mm deep, one scan line per dot at the resolution below"
+            )
         if machine is not None and not machine.paths:
             return f"Raster: vector engraving is not supported on the {machine.name} yet"
         if machine is not None and not machine.raster:
             return "Vector: outlines traced, fills hatched (this machine has no raster mode)"
-        if layer.params.force_raster:
-            return "Raster: switched on below"
+        if layer.params.burn_as == "raster":
+            return "Raster: set above"
         if any(isinstance(obj, ImageObject) for obj in layer.objects):
             return "Raster: the layer holds an image"
         return "Vector: outlines traced, fills hatched"
@@ -838,14 +878,21 @@ class LayerPanel(QWidget):
         else:
             self.mode.setToolTip(
                 "Vector: outlines are traced and fills hatched. Raster: the layer is burnt as a bitmap, "
-                "dot by dot. A layer holding an image is always raster."
+                "dot by dot. A layer holding an image is a raster unless it is a relief."
             )
-        both = self._machine is None or (self._machine.paths and self._machine.raster)
-        self._form.setRowVisible(self.force_raster, both)
-        self._form.setRowVisible(self._resolution, raster)
-        self._form.setRowVisible(self.line_width, raster)
-        self._form.setRowVisible(self.hatch, not raster)
-        self._form.setRowVisible(self.hatch_angle, not raster)
+        relief = is_relief(layer)
+        machine = self._machine
+        choice = machine is None or (machine.paths and machine.raster) or machine.relief
+        # Like the laser picker: shown where there is a choice, or where the layer asks for a relief this
+        # machine can't cut, so it can be switched back.
+        self._form.setRowVisible(self.burn_as, choice or relief)
+        # A relief is scanned on the layer's pixel grid: the resolution is the distance between its lines.
+        self._form.setRowVisible(self._resolution, raster or relief)
+        self._form.setRowVisible(self.line_width, raster or relief)
+        self._form.setRowVisible(self.hatch, not raster and not relief)
+        self._form.setRowVisible(self.hatch_angle, not raster and not relief)
+        for row in (self.relief_slices, self.slice_height, self.slice_angle_step):
+            self._form.setRowVisible(row, relief)
         self._update_speed_rows()
 
     def _current_layer(self):
@@ -938,7 +985,10 @@ class LayerPanel(QWidget):
             line_width_mm=self.line_width.value(),
             hatch_mm=self.hatch.value(),
             hatch_angle=self.hatch_angle.value(),
-            force_raster=self.force_raster.isChecked(),
+            relief_slices=self.relief_slices.value(),
+            slice_height_mm=self.slice_height.value(),
+            slice_angle_step=self.slice_angle_step.value(),
+            burn_as=self.burn_as.currentData(),
         )
         # Laser and frequency are only read where the machine offers them; otherwise the layer keeps
         # what it had, so connecting a one-laser machine does not quietly rewrite an LP5 document.

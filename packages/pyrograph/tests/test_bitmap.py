@@ -23,7 +23,7 @@ from pyrograph.document import (
     pixel_for_pixel,
     save_pyg,
 )
-from pyrograph.job import build_raster_job, layer_box, render_image
+from pyrograph.job import build_raster_job, grey_image, layer_box, render_image
 
 AREA = Rect(20.0, 0.0, 120.0, 160.0)  # an LP5's best area
 
@@ -61,7 +61,7 @@ def test_a_phone_photo_is_sized_the_way_it_is_turned():
     exif[0x0112] = 6  # rotated 90°: the stored width is the photo's height
     obj = image_object(_encode(image, "JPEG", exif=exif), AREA)
     assert obj.height_mm > obj.width_mm
-    assert obj.grey_image().size == (100, 200)
+    assert grey_image(obj).size == (100, 200)
 
 
 def test_a_file_that_is_not_an_image_is_refused():
@@ -82,6 +82,16 @@ def test_an_image_goes_on_a_layer_of_its_own_unless_the_current_one_is_free():
     assert [layer.name for layer in outlines.layers] == ["Layer", "photo"]
     assert outlines.layers[1].objects == [image] and outlines.layers[1].params.power == 33
     assert outlines.layers[1].colour != outlines.layers[0].colour
+
+
+
+def test_an_image_joins_a_layer_that_burns_the_same_with_it():
+    """A layer set to raster or relief doesn't change with an image on it, so the image goes there."""
+    for burn_as in ("raster", "relief"):
+        params = LaserParams(burn_as=burn_as)
+        document = Document(layers=[Layer(params=params, objects=[PathObject(path=Path.rect(0, 0, 5, 5))])])
+        image = image_object(_encode(Image.new("L", (10, 10), 0)), AREA)
+        assert isinstance(add_image(document, image, 0), AddObject), burn_as
 
 
 def test_transparency_burns_nothing():
@@ -211,6 +221,22 @@ def test_threshold_resamples_without_inventing_greys():
     _x, _y, dots = render_image(obj, obj.bounds(), 254.0)
     assert list(dots.tobytes()) == [0] * 10 + [255] * 10
 
+
+
+def test_greyscale_keeps_the_greys_exactly():
+    """For an image whose levels were prepared elsewhere: nearest-neighbour, no dither, no threshold."""
+    ramp = Image.new("L", (4, 1))
+    ramp.putdata([0, 100, 200, 255])
+    obj = ImageObject(data=_encode(ramp), width_mm=0.4, height_mm=0.1, mode="greyscale")  # a dot per pixel
+    _x, _y, greys = render_image(obj, obj.bounds(), 254.0)
+    assert list(greys.tobytes()) == [0, 100, 200, 255]
+
+
+def test_a_greyscale_image_is_not_burnt_as_dots_on_a_raster_layer():
+    """No raster job carries a power per dot yet; thresholding the greys would quietly ruin them."""
+    obj = ImageObject(data=_encode(Image.new("L", (4, 4), 100)), width_mm=4.0, height_mm=4.0, mode="greyscale")
+    with pytest.raises(ValueError, match="greyscale"):
+        build_raster_job(Document(layers=[Layer(objects=[obj])]), 0)
 
 def test_mode_and_threshold_survive_saving(tmp_path):
     obj = ImageObject(data=_encode(_noise(4, 4)), width_mm=4.0, height_mm=4.0, mode="threshold", threshold=90)

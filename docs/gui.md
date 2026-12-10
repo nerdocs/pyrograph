@@ -143,12 +143,14 @@ bottom shape's place, layer, fill and outline, and the whole change is one undo 
 *File → Import Image…* takes a PNG, JPEG, BMP, WebP, GIF or TIFF and keeps the file's bytes as they are. It
 comes in at the size its file states, if it states one and that fits; otherwise 50 mm along its longer side
 (72 dpi is usually a default, not a size). It is centred in the machine's best area, or on the bed. An image
-makes its layer burn as a raster, so it goes on the current layer only if that holds nothing or only
-images; otherwise it gets a new layer after it, with the current layer's settings and the file's name.
+makes a layer left on *Auto* burn as a raster, so it goes on the current layer only if that holds nothing or
+only images, or is set to Raster or Relief; otherwise it gets a new layer after it, with the current layer's
+settings and the file's name.
 
-On a layer the machine burns as a raster, the canvas draws an image as the dots it will burn: placed,
-brightness and contrast applied, dithered at the layer's resolution (`job.render_image`, the same function
-the job uses). Changing the resolution, the size or a slider redraws it. A dithered image is cached by
+On a layer the machine burns as a raster or a relief, the canvas draws an image as it will burn: placed,
+brightness and contrast applied, turned into dots (or kept as greys) at the layer's resolution
+(`job.render_image`, the same function the job uses). Changing the resolution, the size or a slider
+redraws it. A dithered image is cached by
 everything that decides its pixels, so other edits don't dither it again; a 50 mm image at 8K takes about a
 tenth of a second. Where the layer is traced instead (a galvo), the image is drawn as it is.
 
@@ -156,7 +158,7 @@ The properties panel's *Image* box has brightness and contrast, −100…100, as
 the other fields, a change applies once it has settled, or when the slider is let go, so a drag is one undo
 step.
 
-Its *Mode* is Dither or Threshold. Dither resamples bicubic and spreads dots to imitate greys, for
+Its *Mode* is Dither, Threshold or Greyscale. Dither resamples bicubic and spreads dots to imitate greys, for
 photographs. Threshold burns every pixel darker than its threshold (0–255, shown only in that mode) and
 nothing else, and resamples nearest-neighbour, as Design Space does for every image: no pixel is invented,
 so an image dithered in another program keeps its dots. *1:1 pixels* sizes the selected images so each
@@ -165,6 +167,57 @@ the machine's grid, counted from the bed's origin (`document.bitmap.pixel_for_pi
 Threshold image burns pixel for pixel as drawn. Mirroring and quarter turns are kept; an image turned by
 any other angle has no way onto the grid and is left as it is. Changing the layer's resolution afterwards
 undoes the fit, so press it again.
+
+## Burn as
+
+The layer panel's *Burn as* is how the layer burns. *Auto* traces outlines and hatches fills where the
+machine can, and rasterises a layer holding an image. *Raster* burns shapes and text as a bitmap too.
+*Relief* makes the layer a deep engraving (below). It is shown where the machine offers a choice, and on a
+relief layer the machine can't cut, so it can be switched back. Nothing about the layer changes an image's
+mode, or the other way round: every combination burns, or is refused before anything burns.
+
+## Relief (deep engraving)
+
+A layer set to *Relief* is a deep engraving, cut in slices with the head stepping down between them:
+LightBurn's "3D Sliced" mode for how greys become slices, Design Space's "3D Relief Engraving" for how the
+slices are sent (`pyrograph.relief`). The layer list marks the layer *relief*.
+
+A depth map goes on it as an image in *Greyscale* mode: its greys are kept as they are, resampled
+nearest-neighbour, so placed with *1:1 pixels* every source pixel is one scan line's dot. Brightness and
+contrast at 0 leave the greys exactly as prepared; moved, they deepen or flatten the whole map. A dithered
+or thresholded image is cut to full depth where it has dots.
+
+Greyscale on a raster layer would burn each dot at its own power. No raster job carries that yet, so such
+a layer is refused before anything burns.
+
+The layer panel shows the slices instead of fill spacing:
+
+* *Slices* is how many times black is cut. The slices' thresholds are spread evenly from white to black,
+  as in LightBurn: a pixel of grey `g` is cut `(255 − g) / 255 × slices` times, rounded, so white is never
+  cut and mid grey about half the time. An image posterised to *Slices* + 1 levels (GIMP's Posterize)
+  gets exactly one level per slice; a smooth depth map works as it is, terraced into that many steps.
+  Slices beyond the image's darkest grey are left out. (Design Space differs: one slice per grey step
+  below white, so its images keep their greys just under 255.)
+* *Slice height* is how far the head goes down after each slice, in whole 0.01 mm, up to 1 mm. The top
+  line says how deep all the slices go. At 0 ("head stays") the head doesn't move at all, as LightBurn
+  does on a galvo, and the depth comes from the slices alone.
+* *Angle step* turns the scan direction from one slice to the next (45° as in Design Space).
+* *Resolution* is the distance between scan lines, one per dot, as in Design Space.
+* Power and speed are the same for every slice. *Passes* repeats each slice, but only at slice height 0:
+  the machine repeats a whole file, the lift's move included, so with a slice height a second pass would
+  also step down a second time, and that is refused.
+
+On the canvas each image is drawn as the depths it will be cut to, from untouched white to full-depth
+black in as many steps as there are slices. Anything else on the layer, shape or text, is cut at full
+depth.
+
+Engraving sends one slice at a time, the largest first, as Design Space does: its lines as a G-code file
+ending with `M3021` (down a slice height), started and waited for, then the next; the last slice ends
+with `M3020`, back up by everything. At slice height 0 neither is written. The progress bar says which slice is burning. If the job stops in
+between, stopped from the panel or failed, the head is brought back up by the slices that finished, with
+a file holding only the `M3020`, and the panel says so; if even that fails, it says how far down the head
+is. Only a machine with G-code files and a lift (the LP5) can do this; the command line refuses relief
+layers.
 
 ## The layer list
 

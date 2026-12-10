@@ -34,7 +34,8 @@ from PySide6.QtWidgets import (
 
 from ..devices import DeviceProfile, DeviceState, DeviceStatus, GalvoAdapter, LaserDevice, LaserPeckerDevice
 from ..document import Document, Rect
-from ..job import build_raster_job, build_vector_job
+from ..job import build_raster_job, build_vector_job, is_relief
+from ..relief import build_relief_job
 from .discovery import PortWatcher
 
 POLL_MS = 1000
@@ -357,9 +358,13 @@ class DeviceWorker(QObject):
         """
         if self.device is None or self._busy:
             return
-        off_bed = self.device.profile.outside(document.bounds()) or self._off_bed_when_aligned(document)
-        if off_bed:
-            self.failed.emit(f"Not engraving: {off_bed}")
+        problem = (
+            self.device.profile.outside(document.bounds())
+            or self._off_bed_when_aligned(document)
+            or self._relief_unsupported(document)
+        )
+        if problem:
+            self.failed.emit(f"Not engraving: {problem}")
             return
         self._busy, self._stop = True, False
         self.busy.emit(True)
@@ -374,6 +379,9 @@ class DeviceWorker(QObject):
                     break
                 layer.params.dpi = self.device.profile.nearest_dpi(layer.params.dpi)
                 self.progress.emit(f"preparing {layer.name}", 0)
+                if is_relief(layer):
+                    self._engrave_relief(document, index, name)
+                    continue
                 job = self._build_job(document, index)
                 if job is None:
                     continue
@@ -402,6 +410,79 @@ class DeviceWorker(QObject):
             self._busy = False
             self.busy.emit(False)
             self.progress.emit("", 0)
+
+    def _engrave_relief(self, document: Document, index: int, name: str) -> None:
+        """Burn a relief layer slice by slice (:mod:`pyrograph.relief`): each one uploaded, started and
+        waited for, the way Design Space does it, so the panel can say which slice is burning.
+
+        Each slice's file ends by moving the head down a slice height, and the last brings it back up. A
+        job that stops in between — stopped from the panel, refused, failed — would leave the head that
+        far down, and the next job would burn out of focus. So it is lifted back here, by the slices that
+        finished; the one that was interrupted is assumed not to have reached its move.
+        """
+        layer = document.layers[index]
+        if not self.device.profile.relief:
+            raise ValueError(
+                f"the {self.device.profile.name} cannot engrave in relief, and layer {layer.name!r} holds a "
+                "relief image"
+            )
+        job = build_relief_job(document, index)
+        if job is None:
+            return
+        dx, dy = self.laser_offsets.get(layer.params.laser_nm, (0.0, 0.0))
+        if dx or dy:
+            job = job.shifted(-dx, -dy)
+        done = 0
+        try:
+            for slice_index in range(job.count):
+                if self._stop:
+                    break
+                blocked = self._blocked()
+                if blocked:
+                    self._stop = True
+                    self.failed.emit(f"Not engraving: {blocked}")
+                    break
+                label = f"{layer.name}, slice {slice_index + 1} of {job.count}"
+                self.progress.emit(f"preparing {label}", 0)
+                self.device.run(
+                    job.slice(slice_index),
+                    name=f"{name}-{index}-{slice_index}",
+                    progress=lambda sent, total: self.progress.emit("uploading", sent * 100 // total),
+                )
+                self._wait(label, layer.params.passes)
+                if self._stop:
+                    break
+                done = slice_index + 1
+        finally:
+            lowered = job.lowered_mm(done)
+            if lowered:
+                try:
+                    self.device.lift(lowered, job.bounds)
+                    self.warned.emit(
+                        f"{layer.name}: stopped after {done} of {job.count} slices; the head was brought back "
+                        f"up {lowered:g} mm"
+                    )
+                except Exception as error:
+                    self.failed.emit(
+                        f"{layer.name}: stopped after {done} of {job.count} slices, and the head could not be "
+                        f"brought back up ({error}). It is {lowered:g} mm below where it started: raise it "
+                        "before the next job"
+                    )
+
+    def _relief_unsupported(self, document: Document) -> str:
+        """Why the document's relief layers can't be burnt on this machine, or empty if they can.
+
+        Asked before the first layer burns, like the bed checks: found only when the loop reached the
+        relief layer, every layer above it would already be burnt by then.
+        """
+        if self.device.profile.relief:
+            return ""
+        relief = [layer.name for layer in document.layers if layer.visible and is_relief(layer)]
+        if not relief:
+            return ""
+        return f"the {self.device.profile.name} cannot engrave in relief, and {', '.join(map(repr, relief))} " + (
+            "is a relief layer" if len(relief) == 1 else "are relief layers"
+        )
 
     def _off_bed_when_aligned(self, document: Document) -> str:
         """Why a layer would leave the bed once shifted by its laser's alignment offset, or empty if none does.

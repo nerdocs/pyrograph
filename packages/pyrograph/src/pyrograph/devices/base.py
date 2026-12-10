@@ -112,6 +112,10 @@ class DeviceProfile:
     paths: bool = False
     """The device runs vectors directly, without rasterising them first."""
 
+    relief: bool = False
+    """The device can cut a depth map in slices, moving its head down between them
+    (:mod:`pyrograph.relief`)."""
+
     rotary: bool = False
     autofocus: bool = False
 

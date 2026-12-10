@@ -39,7 +39,8 @@ pyrograph/
 │   ├── document.py     Document — the layer stack
 │   ├── commands.py     Command, UndoStack and the concrete operations
 │   └── serialize.py    .pyg read/write
-└── job.py              Document + layer → RasterJob
+├── job.py              Document + layer → RasterJob or VectorJob
+└── relief.py           Document + relief layer → ReliefJob, one slice at a time
 ```
 
 `Transform` is an SVG `matrix(a b c d e f)`; `a.then(b)` applies `a` first. `Path.bounds()` computes the
@@ -70,8 +71,8 @@ project.pyg (ZIP)
 ```
 
 An image keeps its own format and extension; the SVG's `<image href>` names the member. Older files stored
-every image as `images/<id>.png`, and the reader falls back to that. An image's brightness and contrast go
-into `project.json` (only when not 0).
+every image as `images/<id>.png`, and the reader falls back to that. An image's brightness, contrast, mode
+and threshold go into `project.json`, each only when it differs from its default.
 
 **`document.svg` stays valid SVG on its own.** No custom namespace, no foreign attributes — everything of
 ours lives in `project.json` and refers to SVG elements by `id`. That keeps the geometry readable by other
@@ -131,9 +132,18 @@ The layer's DPI decides the raster size, the layer's bounding box decides the or
 ride along unchanged. Paths are stroked at the layer's `line_width_mm` — a laser follows outlines, it does
 not fill them. Each image is placed, given its brightness and contrast, and turned into dots on its own on
 the layer's pixel grid (`render_image`: bicubic and Pillow's Floyd–Steinberg in Dither mode,
-nearest-neighbour and a plain threshold in Threshold mode), then the paths are drawn over it; the canvas
-calls the same function, so what it shows is exactly what is sent. `build_vector_job` is its counterpart for a layer that is traced rather than rasterised
-(see "Filling an area on a machine that cannot raster" below, and `docs/architecture.md`).
+nearest-neighbour and a plain threshold in Threshold mode, nearest-neighbour greys in Greyscale mode), then
+the paths are drawn over it; the canvas calls the same function, so what it shows is exactly what is sent.
+`build_vector_job` is its counterpart for a layer that is traced rather than rasterised (see "Filling an
+area on a machine that cannot raster" below, and `docs/architecture.md`).
+
+A layer whose `burn_as` is `relief` is neither: `relief.build_relief_job` draws it like a raster, turns
+each pixel's grey into a number of slices, and makes each slice's scan lines when it is sent
+(`docs/gui.md`, "Relief"). **How an image's greys reach the layer is the image's mode; how the layer burns
+them is the layer's.** Every combination means something: a Greyscale image on a relief layer is a depth
+map, a dithered one is cut to full depth where it has dots. A Greyscale image on a raster layer needs a
+power per dot, which no raster job carries yet, so that is refused before anything burns rather than
+quietly dithered.
 
 The stroke width matters more than it looks. Measured on paper at power 30: a filled area comes out solid
 black, the same settings with a 0.1 mm hairline are barely visible, and 0.3 mm is clearly legible. In a

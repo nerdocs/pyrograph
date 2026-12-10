@@ -17,7 +17,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field, replace
 
-from laserpecker.imaging import Raster, pack_bits
+from laserpecker.imaging import Raster, dither_image, levels_table, pack_bits
 
 from .document import Document, ImageObject, LaserParams, Point, Rect, Transform
 from .hatch import hatch
@@ -27,7 +27,7 @@ MM_PER_INCH = 25.4
 
 @dataclass
 class RasterJob:
-    """A dithered bitmap plus where it goes and how it should burn."""
+    """A bitmap plus where it goes and how it should burn."""
 
     raster: Raster
     x_mm: float
@@ -154,6 +154,23 @@ def _on_grid(value: float) -> float:
     return round(value, 6)
 
 
+def grey_image(obj: ImageObject, levels: bool = True):
+    """``obj``'s bitmap as it is read for burning: turned as its EXIF data says, transparency on white,
+    greyscale, brightness and contrast applied unless ``levels`` is false."""
+    from PIL import Image, ImageOps
+
+    image = ImageOps.exif_transpose(obj.pil_image())
+    if image.mode in ("RGBA", "LA", "PA") or (image.mode == "P" and "transparency" in image.info):
+        # Transparent means "not there", which for a laser is white, not the black under the alpha.
+        image = image.convert("RGBA")
+        white = Image.new("RGBA", image.size, (255, 255, 255, 255))
+        image = Image.alpha_composite(white, image)
+    grey = image.convert("L")
+    if levels and (obj.brightness or obj.contrast):
+        grey = grey.point(levels_table(obj.brightness, obj.contrast))
+    return grey
+
+
 def render_image(obj: ImageObject, box: Rect, dpi: float):
     """One image as it burns: placed, adjusted and turned into dots on the pixel grid of a layer covering
     ``box``.
@@ -167,10 +184,11 @@ def render_image(obj: ImageObject, box: Rect, dpi: float):
     a photograph's tones, and dithers. ``threshold`` resamples nearest-neighbour, the way Design Space
     resamples every image, so no pixel is invented: placed one source pixel per dot it burns exactly as
     drawn, and scaled it keeps hard edges instead of smearing them into greys for the threshold to cut.
+    ``greyscale`` resamples nearest-neighbour too and returns the greys themselves: on a relief layer
+    they are depths, which :func:`~pyrograph.relief.relief_depths` reads. Brightness and contrast apply in
+    every mode; at 0 they leave the greys exactly as they are.
     """
     from PIL import Image
-
-    from laserpecker.imaging import dither_image
 
     scale = dpi / MM_PER_INCH
     bounds = obj.bounds()
@@ -178,8 +196,8 @@ def render_image(obj: ImageObject, box: Rect, dpi: float):
     y0 = max(0, math.floor(_on_grid((bounds.y - box.y) * scale)))
     x1 = max(x0 + 1, math.ceil(_on_grid((bounds.right - box.x) * scale)))
     y1 = max(y0 + 1, math.ceil(_on_grid((bounds.bottom - box.y) * scale)))
-    exact = obj.mode == "threshold"
-    source = obj.grey_image()
+    exact = obj.mode in ("threshold", "greyscale")
+    source = grey_image(obj)
     pixels_to_mm = Transform.scale(obj.width_mm / source.width, obj.height_mm / source.height)
     # Source pixels → document millimetres → this region's pixels; Pillow wants the way back.
     to_region = Transform.translate(-box.x, -box.y).then(Transform.scale(scale)).then(Transform.translate(-x0, -y0))
@@ -191,29 +209,19 @@ def render_image(obj: ImageObject, box: Rect, dpi: float):
         resample=Image.Resampling.NEAREST if exact else Image.Resampling.BICUBIC,
         fillcolor=255,
     )
+    if obj.mode == "greyscale":
+        return x0, y0, placed
     if exact:
         limit = obj.threshold
         return x0, y0, placed.point(lambda value: 0 if value < limit else 255)
     return x0, y0, dither_image(placed)
 
 
-def build_raster_job(
-    document: Document,
-    layer_index: int,
-    packed: bool = False,
-    inverse: bool = False,
-) -> RasterJob | None:
-    """Rasterise one layer at its own DPI. Returns ``None`` if the layer holds nothing to burn.
-
-    Images are dithered one by one (:func:`render_image`); paths are stroked at their own
-    ``stroke_width_mm``, or at the layer's ``line_width_mm`` where they carry none, and filled where asked.
-    """
-    from PIL import Image, ImageChops, ImageDraw, ImageOps
-
-    layer = document.layers[layer_index]
-    box = layer_box(layer)
-    if box is None:
-        return None
+def layer_canvas(layer, box: Rect):
+    """Everything on ``layer`` drawn on its pixel grid, covering ``box``: each image as
+    :func:`render_image` gives it, then the paths over it, stroked at their own ``stroke_width_mm`` or the
+    layer's ``line_width_mm`` and filled where asked, in black. An ``L`` image, 255 where nothing is."""
+    from PIL import Image, ImageChops, ImageDraw
 
     scale = layer.params.dpi / MM_PER_INCH
     width_px = max(1, round(box.width * scale))
@@ -225,9 +233,10 @@ def build_raster_job(
     for obj in layer.objects:
         if isinstance(obj, ImageObject):
             x0, y0, dots = render_image(obj, box, layer.params.dpi)
-            patch = Image.new("L", canvas.size, 255)
-            patch.paste(dots, (x0, y0))
-            canvas = ImageChops.darker(canvas, patch)
+            # Darker of what is there and the dots, over the image's own region only. Where the region
+            # overhangs the canvas, the crop pads with black, which the paste then clips away.
+            under = canvas.crop((x0, y0, x0 + dots.width, y0 + dots.height))
+            canvas.paste(ImageChops.darker(under, dots), (x0, y0))
     draw = ImageDraw.Draw(canvas)
     for obj in layer.objects:
         if isinstance(obj, ImageObject):
@@ -241,11 +250,37 @@ def build_raster_job(
             stroke_px = max(1, round(width_mm * scale))
             for line in lines:
                 _stroke(draw, [(p.x, p.y) for p in line], stroke_px)
+    return canvas
 
-    mono = canvas.point(lambda value: 0 if value < 128 else 255)
+
+def build_raster_job(
+    document: Document,
+    layer_index: int,
+    packed: bool = False,
+    inverse: bool = False,
+) -> RasterJob | None:
+    """Rasterise one layer at its own DPI. Returns ``None`` if the layer holds nothing to burn.
+
+    Images are turned into dots one by one (:func:`render_image`); paths are stroked at their own
+    ``stroke_width_mm``, or at the layer's ``line_width_mm`` where they carry none, and filled where asked.
+    A ``greyscale`` image would need each dot burnt at its own power, which no raster job carries yet, so
+    a layer holding one is refused (:meth:`~pyrograph.devices.DeviceProfile.cannot_engrave` says so
+    before anything burns).
+    """
+    from PIL import ImageOps
+
+    layer = document.layers[layer_index]
+    if has_greys(layer):
+        raise ValueError(f"layer {layer.name!r} holds a greyscale image, which only a relief layer can burn yet")
+    box = layer_box(layer)
+    if box is None:
+        return None
+    canvas = layer_canvas(layer, box)
+    width_px, height_px = canvas.size
+    canvas = canvas.point(lambda value: 0 if value < 128 else 255)
     if inverse:
-        mono = ImageOps.invert(mono)
-    pixels = list(mono.tobytes())
+        canvas = ImageOps.invert(canvas)
+    pixels = list(canvas.tobytes())
     payload = pack_bits(pixels, width_px, height_px) if packed else bytes(pixels)
     return RasterJob(
         raster=Raster(width=width_px, height=height_px, payload=payload, packed=packed),
@@ -257,9 +292,24 @@ def build_raster_job(
 
 
 def wants_raster(layer) -> bool:
-    """Whether a layer has to be burnt as a bitmap where the machine offers both: it holds an image, which
-    has no outline to follow, or it has been switched to raster (:attr:`LaserParams.force_raster`)."""
-    return layer.params.force_raster or any(isinstance(obj, ImageObject) for obj in layer.objects)
+    """Whether a layer has to be burnt as a bitmap where the machine offers both: it is set to raster
+    (:attr:`LaserParams.burn_as`), or left to decide and holds an image, which has no outline to follow.
+
+    A relief layer (:func:`is_relief`) is neither: it is cut in slices of traced lines."""
+    if layer.params.burn_as == "auto":
+        return any(isinstance(obj, ImageObject) for obj in layer.objects)
+    return layer.params.burn_as == "raster"
+
+
+def is_relief(layer) -> bool:
+    """Whether ``layer`` is a deep engraving (:mod:`pyrograph.relief`)."""
+    return layer.params.burn_as == "relief"
+
+
+def has_greys(layer) -> bool:
+    """Whether ``layer`` holds an image that keeps its greys (``greyscale`` mode) rather than turning them
+    into dots."""
+    return any(isinstance(obj, ImageObject) and obj.mode == "greyscale" for obj in layer.objects)
 
 
 def _distance2(a: Point, b: Point) -> float:

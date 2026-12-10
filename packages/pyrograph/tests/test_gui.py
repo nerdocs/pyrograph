@@ -28,6 +28,7 @@ from pyrograph.document import (  # noqa: E402
     PathObject,
     Point,
     Rect,
+    SetLayerParams,
     SetObjectFields,
     Transform,
 )
@@ -1501,13 +1502,21 @@ def test_a_layer_says_how_it_will_burn_and_can_be_forced_to_raster(window):
     assert panel.mode.text().startswith("Vector")
     assert panel._form.isRowVisible(panel.hatch) and not panel._form.isRowVisible(panel.line_width)
 
-    panel.force_raster.setChecked(True)
-    assert window.document.layers[1].params.force_raster
+    panel.burn_as.setCurrentIndex(panel.burn_as.findData("raster"))
+    panel.burn_as.activated.emit(panel.burn_as.currentIndex())
+    assert window.document.layers[1].params.burn_as == "raster"
     assert panel.tree.topLevelItem(1).text(0).endswith("· raster")
-    assert panel.mode.text() == "Raster: switched on below"
+    assert panel.mode.text() == "Raster: set above"
     assert panel._form.isRowVisible(panel.line_width) and not panel._form.isRowVisible(panel.hatch)
+
+    panel.burn_as.setCurrentIndex(panel.burn_as.findData("relief"))
+    panel.burn_as.activated.emit(panel.burn_as.currentIndex())
+    assert panel.tree.topLevelItem(1).text(0).endswith("· relief")
+    assert panel.mode.text().startswith("Relief: up to 10 slices")
+    assert panel._form.isRowVisible(panel.relief_slices) and not panel._form.isRowVisible(panel.hatch)
     window.undo()
-    assert not window.document.layers[1].params.force_raster
+    window.undo()
+    assert window.document.layers[1].params.burn_as == "auto"
 
 
 def test_a_layer_with_an_image_is_raster_and_says_why(window):
@@ -1520,8 +1529,8 @@ def test_a_layer_with_an_image_is_raster_and_says_why(window):
 def test_a_raster_only_machine_hides_the_switch(window):
     from pyrograph.devices import LP2
 
-    window.layers.set_machine(LP2)
-    assert not window.layers._form.isRowVisible(window.layers.force_raster)
+    window.layers.set_machine(LP2)  # raster only, and no lift: nothing to choose
+    assert not window.layers._form.isRowVisible(window.layers.burn_as)
     assert window.layers.mode.text() == "Raster: vector engraving is not supported on the LaserPecker 2 yet"
     assert "cannot send vector jobs to the LaserPecker 2 yet" in window.layers.mode.toolTip()
 
@@ -2011,6 +2020,43 @@ def test_an_image_on_a_raster_layer_is_drawn_as_the_dots_it_will_burn(window):
     assert values <= {0, 255}, "not dithered"
     assert item.sceneBoundingRect().width() == pytest.approx(10.0, abs=0.2), "not placed at its real size"
 
+
+
+
+def test_a_relief_layer_on_a_machine_without_a_lift_can_be_switched_back(window):
+    from dataclasses import replace
+
+    from pyrograph.devices import LP2
+
+    window.layers.set_machine(LP2)
+    window.apply(SetLayerParams(0, replace(window.document.layers[0].params, burn_as="relief")))
+    assert window.layers._form.isRowVisible(window.layers.burn_as)
+    assert window.layers.mode.text() == "Relief: the LaserPecker 2 cannot engrave in relief"
+
+
+def test_a_greyscale_image_is_drawn_as_its_greys_and_on_a_relief_layer_as_its_depths(window):
+    """Greys stay greys on a raster layer; on a relief layer they show in as many steps as there are slices."""
+    from dataclasses import replace
+
+    image = ImageObject(data=_grey_png(), width_mm=10.0, height_mm=10.0, mode="greyscale")
+    window.document.layers[0].objects = [image]
+    window.canvas.rebuild()
+
+    def shades():
+        shown = window.canvas._items[image.id].pixmap().toImage()
+        return {shown.pixelColor(x, y).value() for x in range(shown.width()) for y in range(shown.height())}
+
+    assert len(shades()) > 20, "not greys"
+    params = replace(window.document.layers[0].params, burn_as="relief", relief_slices=4)
+    window.apply(SetLayerParams(0, params))
+    assert len(shades()) <= 5, "not in slice steps"
+
+def test_an_image_drawn_as_dots_off_the_bed_is_still_marked(window):
+    image = ImageObject(data=_grey_png(), width_mm=10.0, height_mm=10.0, transform=Transform.translate(-5, 50))
+    window.document.layers[0].objects = [image]
+    window.canvas.rebuild()
+    marks = [item for item in window.canvas.scene().items() if item.toolTip().startswith("Outside the bed")]
+    assert len(marks) == 1
 
 def test_an_image_on_a_layer_that_does_not_burn_as_a_raster_is_drawn_as_it_is(window):
     image = ImageObject(data=_grey_png(), width_mm=10.0, height_mm=10.0)

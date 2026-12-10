@@ -23,12 +23,13 @@ from .commands import (
 from .bitmap import IMAGE_FILES, BitmapImportError, add_image, image_object, pixel_for_pixel, source_size
 from .document import Document
 from .geometry import Close, CubicTo, LineTo, MoveTo, Path, Point, Rect, Transform
-from .layer import LAYER_COLOURS, LaserParams, Layer
+from .layer import BURN_AS, LAYER_COLOURS, LaserParams, Layer
 from .objects import IMAGE_MODES, DocumentObject, FontWeights, ImageObject, PathObject, TextObject, font_weights, new_id
 from .serialize import PygLoad, load_pyg, save_pyg
 from .svg import SvgImport, SvgImportError, import_svg
 
 __all__ = [
+    "BURN_AS",
     "IMAGE_FILES",
     "IMAGE_MODES",
     "LAYER_COLOURS",

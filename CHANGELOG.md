@@ -89,6 +89,23 @@
 - "1:1 pixels" in the properties panel sizes an image so each of its pixels is one dot at its layer's
   resolution and snaps it to the machine's dot grid; a pre-dithered image in Threshold mode then burns
   exactly as drawn. Mirroring and quarter turns are kept; an image at any other angle is left alone.
+- Image mode Greyscale: the greys are kept as they are, resampled nearest-neighbour, for an image whose
+  levels were prepared elsewhere. On a relief layer it is a depth map; on a raster layer it would need a
+  power per dot, which no raster job carries yet, so that is refused before anything burns.
+- A layer's *Burn as* — Auto, Raster or Relief — replaces the "Force raster" switch; older files'
+  switch opens as Raster. An image's mode and its layer's *Burn as* are independent: every combination
+  burns, or is refused up front.
+- Relief (deep engraving), on the LP5: a layer set to Relief is cut in slices with the head stepping down
+  between them; a Greyscale image on it is a depth map. Greys become slices as in LightBurn's 3D Sliced mode,
+  thresholds spread evenly from white to black: grey `g` is cut `(255 − g) / 255 × slices` times, so an image
+  posterised to slices + 1 levels gets one level per slice and a smooth depth map works as it is. The slices
+  are sent as Design Space sends its "3D Relief Engraving". Layer settings: slices (up to 999), slice height
+  (0.01 mm steps, or 0 to keep the head still, which also allows passes), scan angle step (45°); resolution is
+  the line spacing. Slices go largest first, each a G-code file ending with the lift's move (`M3021` down,
+  `M3020` back up after the last), burnt one after another with the slice shown in the progress bar. A job
+  stopped partway lifts the head back up. The canvas draws a relief layer's images as the depths they will be
+  cut to. Burnt on an LP5 on plywood: 8 slices, each square cut by its slices, 45° between slices, the head
+  down per slice and back up at the end.
 - A job's origin no longer lands one dot early when its position sits exactly on the dot grid (float
   noise in `int(x × dpi / 25.4)`).
 

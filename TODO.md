@@ -12,7 +12,8 @@
   G-code files (`0x20`) instead.
 - **`w_state` semantics** beyond "1 while engraving, 255 after a job, 0 on a fresh boot".
 - **Settings write (`0x06`)** is implemented from the LDS code but never sent to a device. Untested.
-- **Focus / Z-axis (`0x02` state 6, 11)** untested — moves hardware, so test with care.
+- **Focus / Z-axis (`0x02` state 6, 11)** untested — moves hardware, so test with care. Relief doesn't need it:
+  it moves the lift with `M3020`/`M3021` inside its G-code files, which is confirmed.
 - **Firmware update (`0xDD`)** documented, deliberately not implemented.
 
 ## Driver
@@ -102,6 +103,28 @@
 - The LP2 still has no vector path — its line/fill command (`0x40`) is undecoded, so `paths=False` there.
 - `TextObject` needs a font file path; no lookup by family name.
 - Everything else: editor, spooler.
+
+## Relief (deep engraving)
+
+- **Run on an LP5 (2026-12-10, plywood, blue):** a 30 mm stepped pyramid, 8 slices of 0.1 mm. Every slice
+  burnt, each square was cut by exactly its slices, successive slices turned 45°, and the head stepped
+  down and came back up. Still to check: the depths measured against slice count × slice height; slice
+  height 0 (no lift moves, passes allowed); and a job stopped partway, to see the lift file (`M3020` alone
+  in a `0x20` file) bring the head back.
+- **The lift after a stop counts finished slices only.** A slice stopped after its `M3021` ran but before the
+  machine reported idle would leave the head one slice height low.
+- **Passes are refused while the head moves** (allowed at slice height 0): print start's `times` repeats the
+  whole file, lift move included.
+  A slice could be burnt more than once with an `M3040`/`M3041` loop around its lines (firmware-decoded,
+  untested), or by starting a file without the lift's move several times.
+- **Every slice waits out the start timeout if it finishes before the first poll sees it running.** Fine
+  for real slices, which take seconds; a slice of a few dots would cost five seconds each.
+- **LDS' own scan (`binImageToGcode`) isn't copied line for line.** pyrograph scans one line per dot at the
+  layer's resolution, to and fro, burning each run of dots edge to edge with `M03`/`M05`, through the same
+  writer as vector jobs. LDS' WASM could be run on a test mask to compare (its line spacing, run ends, and
+  whether it uses `M4`).
+- Rotating a depth map by anything but quarter turns resamples it nearest-neighbour: depths stay exact,
+  edges stair-step.
 
 ## GUI (`pyrograph-gui`)
 

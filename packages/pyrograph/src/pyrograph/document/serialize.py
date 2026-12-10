@@ -56,6 +56,9 @@ def _laser_params(data: dict, layer: str, ignored: list[str]) -> LaserParams:
     open instead of failing on the whole file. Fields the file lacks take their defaults, which is how older
     files open in newer versions.
     """
+    data = dict(data)
+    if data.pop("force_raster", False):  # before a layer could be a relief, raster was a switch
+        data.setdefault("burn_as", "raster")
     known = {f.name for f in dataclasses.fields(LaserParams)}
     ignored.extend(f"{layer}: {key}" for key in data if key not in known)
     return LaserParams(**{key: value for key, value in data.items() if key in known})

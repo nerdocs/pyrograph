@@ -328,7 +328,7 @@ def test_a_layer_is_traced_unless_it_holds_an_image_or_is_forced_to_raster(png_b
     shapes = _shapes_document().layers[0]
     assert not LP5.runs_raster(shapes)
     assert LP2.runs_raster(shapes)  # no vector mode at all
-    shapes.params.force_raster = True
+    shapes.params.burn_as = "raster"
     assert LP5.runs_raster(shapes)
     image = Layer(objects=[ImageObject(data=png_bytes, width_mm=5.0, height_mm=5.0)])
     assert LP5.runs_raster(image)

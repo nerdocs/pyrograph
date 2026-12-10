@@ -29,11 +29,22 @@ missing from what exists; this file holds what does not exist yet at all.
 ## Images
 
 - Gamma and inversion next to brightness and contrast (those two are in the properties panel now).
-- More dithering methods (ordered, halftone) beside Floyd–Steinberg and Threshold, the two image modes
-  that exist; the canvas shows the result live, so a method switch would show at once.
-- An image mode that sends grey levels instead of dots (an LP5 fires each dot at `255 − pixel`), like LDS'
-  2.5D mode. Needs per-material testing to be useful.
+- More dithering methods (ordered, halftone) beside Floyd–Steinberg and Threshold; the canvas shows the
+  result live, so a method switch would show at once.
+- Greyscale images on a raster layer, each dot burnt at its own power, like LDS' 2.5D mode: the image mode
+  exists (it is how a depth map goes on a relief layer), the burning doesn't. An LP5 fires each dot of an
+  unpacked raster at `255 − pixel` (`docs/protocol.md` §5.3), but its unpacked runner is broken on every
+  other row (§7).
 - Halftone / screen angle for photographic motifs — a laser resolves dots better than grey.
+- **Relief: cleanup passes.** LightBurn's 3D Sliced mode has "Enable cleanup pass", "Clean after # of
+  passes" and "Clean whole image": every N slices, a pass at low power, high frequency and a tighter line
+  interval clears debris, by default over the area cut in the last N slices (cleaning the whole image dulls
+  fine detail). On an LP5 it would be its own upload and print start, without a lift move, because a file's
+  `F` and `S` are overridden by print start; only `Q` (IR frequency) can change inside a file. Left out
+  until real burns show it's needed; air assist reportedly helps more.
+- **Relief: a depth table and a slice slider.** The image's distinct greys with the slices and depth each
+  gets; and a slider drawing one slice's mask on the canvas, like
+  Design Space's Slice Preview.
 
 ## Job and device
 

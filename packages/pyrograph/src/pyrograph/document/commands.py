@@ -305,7 +305,7 @@ class SetLayerFields(Command):
 @dataclass
 class SetObjectFields(Command):
     """Change an object's own settings: fill, stroke width, a text's content, font and spacing, or an
-    image's brightness and contrast.
+    image's mode, threshold, brightness and contrast.
 
     Placement is not among them. Moving and resizing go through :class:`TransformObject`, which also
     keeps the stroke width in step with the size.

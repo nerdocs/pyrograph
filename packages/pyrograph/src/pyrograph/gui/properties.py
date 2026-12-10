@@ -178,24 +178,29 @@ class PropertiesPanel(QWidget):
         self._text_box = QGroupBox("Text")
         self._text_box.setLayout(text_form)
 
-        # How the greys become dots, and brightness and contrast before that: on a raster layer the canvas
-        # redraws the dots as they change. A slider for feel and a number for exactness, as for the text weight.
+        # How the greys reach the layer, and brightness and contrast before that: on a raster or relief layer
+        # the canvas redraws the result as they change. A slider for feel and a number for exactness, as for
+        # the text weight.
         self.mode = QComboBox()
         self.mode.addItem("Dither", "dither")
         self.mode.addItem("Threshold", "threshold")
+        self.mode.addItem("Greyscale", "greyscale")
+        self.mode.setPlaceholderText("several")  # shown when the selected images' modes differ
         self.mode.setToolTip(
             "Dither: spread dots to imitate the greys, for photographs.\n"
             "Threshold: burn every pixel darker than the threshold, for an image already dithered elsewhere"
-            " or crisp line art. Resampled without smoothing, so no pixel is invented."
+            " or crisp line art. Resampled without smoothing, so no pixel is invented.\n"
+            "Greyscale: keep the greys as they are, for an image whose levels were prepared elsewhere. On a"
+            " relief layer it is a depth map: the darker, the deeper."
         )
         self.mode.activated.connect(self._apply_mode)
         self.threshold, self._threshold_row = self._level_control(
             "Pixels darker than this burn, lighter ones don't (0–255)", minimum=0, maximum=255, step=1
         )
-        self.brightness, brightness_row = self._level_control(
+        self.brightness, self._brightness_row = self._level_control(
             "Lighter (+) or darker (−) before the dots are made: more or fewer burn"
         )
-        self.contrast, contrast_row = self._level_control(
+        self.contrast, self._contrast_row = self._level_control(
             "Spread (+) or flatten (−) the tones around mid grey before the dots are made"
         )
         self.pixel_for_pixel = QPushButton("1:1 pixels")
@@ -208,8 +213,8 @@ class PropertiesPanel(QWidget):
         self._image_form = image_form = QFormLayout()
         image_form.addRow("Mode", self.mode)
         image_form.addRow("Threshold", self._threshold_row)
-        image_form.addRow("Brightness", brightness_row)
-        image_form.addRow("Contrast", contrast_row)
+        image_form.addRow("Brightness", self._brightness_row)
+        image_form.addRow("Contrast", self._contrast_row)
         image_form.addRow("", self.pixel_for_pixel)
         self._image_box = QGroupBox("Image")
         self._image_box.setLayout(image_form)
@@ -265,15 +270,12 @@ class PropertiesPanel(QWidget):
         for widget in (box, slider):
             widget.setToolTip(tip)
 
-        def from_slider(value: int) -> None:
-            box.setValue(value)
-
         def from_box(value: float) -> None:
             slider.blockSignals(True)
             slider.setValue(round(value))
             slider.blockSignals(False)
 
-        slider.valueChanged.connect(from_slider)
+        slider.valueChanged.connect(box.setValue)
         box.valueChanged.connect(from_box)
         # Released means done: apply at once rather than waiting for the field to settle.
         slider.sliderReleased.connect(lambda: self._appliers[box]())
@@ -535,7 +537,6 @@ class PropertiesPanel(QWidget):
         """The images' mode, or none picked when they differ; the threshold only where it counts."""
         modes = {obj.mode for obj in images}
         self.mode.setCurrentIndex(self.mode.findData(modes.pop()) if len(modes) == 1 else -1)
-        self.mode.setPlaceholderText("several")
         self._image_form.setRowVisible(self._threshold_row, any(obj.mode == "threshold" for obj in images))
 
     def _apply_mode(self) -> None:

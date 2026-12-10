@@ -8,12 +8,10 @@ worked out from those bytes whenever it is needed, so it can be changed at any t
 from __future__ import annotations
 
 import io
-from dataclasses import replace
 
 from .commands import AddLayer, AddObject, Command, CommandGroup
 from .document import Document
 from .geometry import Rect, Transform
-from .layer import LAYER_COLOURS, Layer
 from .objects import ImageObject
 
 MM_PER_INCH = 25.4
@@ -46,7 +44,7 @@ def _size_mm(data: bytes, area: Rect) -> tuple[float, float]:
     if dpi and dpi[0] and dpi[0] >= 30:
         # The file says how big it is. 72 or 96 dpi is often just a default, which is why it only counts
         # when the result fits; a web image at 72 dpi would otherwise come in a third of a metre wide.
-        width_mm, height_mm = width_px / dpi[0] * 25.4, height_px / (dpi[1] or dpi[0]) * 25.4
+        width_mm, height_mm = width_px / dpi[0] * MM_PER_INCH, height_px / (dpi[1] or dpi[0]) * MM_PER_INCH
         if width_mm <= area.width and height_mm <= area.height:
             return width_mm, height_mm
     longest = min(DEFAULT_SIZE_MM, area.width, area.height)
@@ -104,25 +102,20 @@ def pixel_for_pixel(obj: ImageObject, dpi: float) -> Transform | None:
 
 
 def add_image(document: Document, obj: ImageObject, layer_index: int, layer_name: str = "Image") -> Command:
-    """The edit that puts ``obj`` into ``document``: on the layer at ``layer_index`` if that holds nothing
-    or only images, otherwise on a new layer after it.
+    """The edit that puts ``obj`` into ``document``: on the layer at ``layer_index`` unless that would change
+    how the layer burns, otherwise on a new layer after it.
 
-    An image makes its layer burn as a raster, so dropping one onto a layer of outlines would turn them
-    into rasters too — on an LP5 they would stop being traced. A layer of its own avoids that, with the
-    current layer's laser settings as a starting point.
+    An image makes a layer left to decide for itself (``burn_as`` ``auto``) burn as a raster, so dropping
+    one onto a layer of outlines would turn them into rasters too — on an LP5 they would stop being traced.
+    A layer of its own avoids that, with the current layer's laser settings as a starting point. A layer
+    that holds only images, or is set to raster or relief, burns the same with one more.
     """
     layers = document.layers
-    if layers and 0 <= layer_index < len(layers):
+    if 0 <= layer_index < len(layers):
         current = layers[layer_index]
-        if all(isinstance(other, ImageObject) for other in current.objects):
+        if current.params.burn_as != "auto" or all(isinstance(other, ImageObject) for other in current.objects):
             return AddObject(layer_index, obj)
-        params = replace(current.params)
+        index = layer_index + 1
     else:
-        params = None
-    used = {layer.colour for layer in layers}
-    colour = next((c for c in LAYER_COLOURS if c not in used), LAYER_COLOURS[len(used) % len(LAYER_COLOURS)])
-    layer = Layer(name=layer_name, colour=colour)
-    if params is not None:
-        layer.params = params
-    index = layer_index + 1 if layers and 0 <= layer_index < len(layers) else len(layers)
-    return CommandGroup([AddLayer(layer, index), AddObject(index, obj)])
+        index = len(layers)
+    return CommandGroup([AddLayer(document.new_layer(layer_name, like=layer_index), index), AddObject(index, obj)])

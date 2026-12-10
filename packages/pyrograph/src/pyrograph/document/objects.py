@@ -80,7 +80,8 @@ class ImageObject(DocumentObject):
 
     ``data`` holds the *original* encoded image (PNG, JPEG, …), byte for byte as it entered the document, so
     a round trip through the file format is lossless. Nothing processed is ever stored: what burns is derived
-    from this, the size and ``brightness``/``contrast``, at the layer's resolution, whenever it is needed.
+    from this, the size, ``brightness``/``contrast`` and ``mode``, at the layer's resolution, whenever it is
+    needed (:func:`~pyrograph.job.render_image`).
 
     The two sizes are the rectangle *before* ``transform``, like every other object's local geometry. With
     the usual identity transform they are the size on the workpiece; an import that carries a scale in the
@@ -91,18 +92,24 @@ class ImageObject(DocumentObject):
     width_mm: float = 0.0
     height_mm: float = 0.0
     brightness: float = 0.0
-    """Shifts the image lighter (+) or darker (−) before it is dithered, −100…100."""
+    """Shifts the image lighter (+) or darker (−) before it becomes dots, −100…100."""
 
     contrast: float = 0.0
-    """Stretches (+) or flattens (−) the image's tones around mid grey before it is dithered, −100…100."""
+    """Stretches (+) or flattens (−) the image's tones around mid grey before it becomes dots, −100…100."""
 
     mode: str = "dither"
-    """How the image's greys become dots: one of :data:`IMAGE_MODES`.
+    """How the image's greys reach its layer: one of :data:`IMAGE_MODES`.
 
     ``dither`` spreads dots to imitate the greys (Floyd–Steinberg), for photographs. ``threshold`` burns
     every pixel darker than :attr:`threshold` and nothing else, for an image whose dots were already decided
     elsewhere: a pre-dithered picture or crisp line art. It is resampled nearest-neighbour, so placed one
     source pixel per dot (:func:`~pyrograph.document.bitmap.pixel_for_pixel`) it burns exactly as drawn.
+
+    ``greyscale`` keeps the greys, resampled nearest-neighbour so none is invented: for an image whose
+    levels were prepared elsewhere. On a relief layer it is a depth map (:attr:`LaserParams.burn_as`). On a
+    raster layer each dot would burn at its own power, which no raster job carries yet.
+
+    How the layer burns is the layer's business, not the image's: every mode works on every kind of layer.
     """
 
     threshold: int = 128
@@ -119,29 +126,12 @@ class ImageObject(DocumentObject):
 
         return Image.open(io.BytesIO(self.data))
 
-    def grey_image(self):
-        """The image as it should be read for burning: turned as its EXIF data says, transparency on white,
-        greyscale, brightness and contrast applied."""
-        from laserpecker.imaging import levels_table
-        from PIL import Image, ImageOps
-
-        image = ImageOps.exif_transpose(self.pil_image())
-        if image.mode in ("RGBA", "LA", "PA") or (image.mode == "P" and "transparency" in image.info):
-            # Transparent means "not there", which for a laser is white, not the black under the alpha.
-            image = image.convert("RGBA")
-            white = Image.new("RGBA", image.size, (255, 255, 255, 255))
-            image = Image.alpha_composite(white, image)
-        grey = image.convert("L")
-        if self.brightness or self.contrast:
-            grey = grey.point(levels_table(self.brightness, self.contrast))
-        return grey
-
     def file_extension(self) -> str:
         """The extension that matches ``data``'s own format, for the file it is stored in."""
         return image_extension(self.data)
 
 
-IMAGE_MODES = ("dither", "threshold")
+IMAGE_MODES = ("dither", "threshold", "greyscale")
 """The values :attr:`ImageObject.mode` can take."""
 
 
