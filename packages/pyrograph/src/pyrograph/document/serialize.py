@@ -189,9 +189,15 @@ def _read_object(entry: dict, element: ET.Element, archive: zipfile.ZipFile) -> 
     if kind == "image":
         # Older files always used .png; newer ones keep the image's own format and say so in the SVG.
         href = element.get(f"{{{XLINK_NS}}}href") or f"images/{entry['id']}.png"
+        try:
+            data = archive.read(href)
+        except KeyError:
+            raise ValueError(
+                f"image {entry['id']!r} is missing: the document refers to {href!r}, which is not in the file"
+            ) from None
         return ImageObject(
             **common,
-            data=archive.read(href),
+            data=data,
             width_mm=float(element.get("width", "0")),
             height_mm=float(element.get("height", "0")),
             brightness=entry.get("brightness", 0.0),
