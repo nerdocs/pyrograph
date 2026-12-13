@@ -354,6 +354,24 @@ def order_groups(groups: list[list[list[Point]]], start: Point = Point(0.0, 0.0)
     return ordered
 
 
+def frame_outlines(document: Document, steps: int = 16) -> list[list[Point]]:
+    """What an outline frame traces: every object in a visible layer as it is drawn — a shape or a text
+    along its outline, an image (raster or relief) as its box, turned with it — in device millimetres.
+
+    The same layers :meth:`Document.bounds` counts, so an outline frame shows what a box frame boxes. Fills
+    are not hatched: a frame shows where the edges land. Ordered to keep the jumps between them short.
+    """
+    groups = []
+    for layer in document.layers:
+        if not layer.visible:
+            continue
+        for obj in layer.objects:
+            lines = obj.local_path().transformed(obj.transform).polylines(steps)
+            if lines:
+                groups.append(lines)
+    return order_groups(groups)
+
+
 def build_vector_job(document: Document, layer_index: int, steps: int = 16) -> VectorJob | None:
     """Flatten one layer to outlines. Returns ``None`` if the layer holds nothing a vector device can run.
 

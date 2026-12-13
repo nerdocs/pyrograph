@@ -84,8 +84,9 @@ class GalvoAdapter:
         return DeviceStatus(DeviceState.IDLE)
 
     def frame(self, frame: Frame, power: int = 1) -> str:
-        """Trace the box, its centre or its inscribed circle with the red pointer. The pointer goes wherever
-        it is sent, so every shape is drawn as it is. ``power`` is ignored — the pointer has none."""
+        """Trace the box, its centre, its inscribed circle or the design's outlines with the red pointer. The
+        pointer goes wherever it is sent, so every shape is drawn as it is; it can't be switched off between
+        two outlines, so the jumps between them show too. ``power`` is ignored — the pointer has none."""
         problem = self.profile.cannot_frame(frame)
         if problem:
             raise ValueError(f"Not framing: {problem}")

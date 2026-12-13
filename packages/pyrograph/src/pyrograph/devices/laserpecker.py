@@ -89,9 +89,9 @@ def profile_for_model(model: models.Model) -> DeviceProfile:
         grey_raster_experimental=model.grey_rasters_experimental,
         rotary=True,
         autofocus=True,
-        # The circle is an uploaded path file, traced: only where the firmware traces files.
+        # The circle and the outline are uploaded path files, traced: only where the firmware traces files.
         frame_shapes=(FrameShape.BOX, FrameShape.CENTRE)
-        + ((FrameShape.CIRCLE,) if model.vector_preview else ()),
+        + ((FrameShape.CIRCLE, FrameShape.OUTLINE) if model.vector_preview else ()),
         depth_speeds=model.depth_speed_mm_s,
         raster_speed=model.raster_speed,
         dot_dwell_us=model.dot_dwell_us,
@@ -211,9 +211,9 @@ class LaserPeckerDevice:
 
     def frame(self, frame: Frame, power: int = 1) -> str:
         """The box is a rectangle preview. The centre is LDS' "Center point": a rectangle preview of a
-        0.1 mm square, there. The circle is uploaded as a path file and previewed, which traces it as a
-        solid line — once the machine's Outline Preview setting is on, which this switches on if it isn't
-        (and says so in the note returned)."""
+        0.1 mm square, there. The circle and the outline are uploaded as a path file and previewed, which
+        traces them as solid lines — once the machine's Outline Preview setting is on, which this switches
+        on if it isn't (and says so in the note returned)."""
         problem = self.profile.cannot_frame(frame)
         if problem:
             raise ValueError(f"Not framing: {problem}")

@@ -8,8 +8,12 @@
   pointer; on a LaserPecker the box and centre go as rectangle previews. The LP5 draws the circle as a
   solid line, uploaded as a path file (`0x30`) and previewed (`0x02` state 1), as LDS' own vector preview
   does. That needs the engraver's Outline Preview setting on, so a circle frame switches it on if it is
-  off and says so. The LP2 has no circle. The CLI's `frame` takes `--shape box|centre|circle`. A frame
-  that leaves the bed is refused, in the window and on the command line, as Engrave refuses it.
+  off and says so. The LP2 has no circle. The CLI's `frame` takes `--shape box|centre|circle|outline`. A
+  frame that leaves the bed is refused, in the window and on the command line, as Engrave refuses it.
+- Outline frame: a fourth frame shape traces the design itself, every shape and text along its outline and
+  every image as its box, as LDS' vector preview does, over the whole document. On the LP5 it is one path
+  file, traced like the circle; the galvo draws it with its pointer. Not offered on the LP2. A design with
+  nothing that has an outline is refused with "nothing to trace".
 - LaserPecker driver: path files (`0x30`), byte-identical to LDS' `svg_to_points_wasm`
   (`protocol.path_payload`, `path_header`), file preview (`preview_file`, `LaserPecker.preview_path`),
   `LaserPecker.set_outline_preview`, and the multi-rectangle preview (`preview_rects`, traced on an LP5 but

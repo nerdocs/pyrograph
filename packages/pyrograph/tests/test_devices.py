@@ -153,8 +153,53 @@ def test_an_lp5_with_outline_preview_off_has_it_switched_on_to_frame_a_circle():
     assert device.frame(Frame(Rect(40.0, 50.0, 30.0, 30.0), FrameShape.CIRCLE)) == "", "said once"
 
 
+def test_an_lp5_frames_the_outline_as_one_path_file_of_every_line():
+    import struct
+
+    from pyrograph.document import Point, Transform
+    from pyrograph.document import Path as DocPath
+    from pyrograph.document import PathObject
+    from pyrograph.job import frame_outlines
+
+    square = PathObject(path=DocPath.rect(0, 0, 10, 10), transform=Transform.translate(40, 50))
+    hidden = PathObject(path=DocPath.rect(0, 0, 5, 5))
+    image = ImageObject(data=b"", width_mm=20.0, height_mm=10.0, transform=Transform.translate(60, 60))
+    document = Document(layers=[Layer(objects=[square, image]), Layer(objects=[hidden], visible=False)])
+    outlines = frame_outlines(document)
+    assert len(outlines) == 2, "the square and the image's box; nothing from the hidden layer"
+    assert [Point(60, 60), Point(80, 60), Point(80, 70), Point(60, 70), Point(60, 60)] in outlines
+
+    device = LaserPeckerDevice(LaserPecker(_reporting_version(800)))
+    frame = Frame.of(document, FrameShape.OUTLINE)
+    assert frame.lines() == outlines
+    device.frame(frame)
+    (upload,) = device.driver.transport.uploads
+    assert struct.unpack(">I", upload[18:22])[0] == 2, "one polyline each"
+    assert struct.unpack(">HH", upload[11:15]) == (400, 500), "the box's corner in 0.1 mm"
+    assert device.driver.transport.commands[-1][4] == PreviewState.VECTOR
+
+
+def test_an_outline_frame_of_nothing_with_an_outline_is_refused():
+    nothing = Frame(Rect(0, 0, 10, 10), FrameShape.OUTLINE)
+    assert LP5.cannot_frame(nothing) == "nothing to trace — no visible object has an outline"
+    device = LaserPeckerDevice(LaserPecker(_reporting_version(800)))
+    with pytest.raises(ValueError, match="nothing to trace"):
+        device.frame(nothing)
+    assert not device.driver.transport.uploads
+
+
+def test_the_safe_zone_check_follows_the_outline():
+    from pyrograph.document import Point
+
+    inside = ((Point(60.0, 60.0), Point(100.0, 100.0)),)
+    corner = ((Point(60.0, 60.0), Point(21.0, 1.0)),)
+    assert LP5.frame_in_safe_zone(Frame(Rect(60, 60, 40, 40), FrameShape.OUTLINE, inside))
+    assert not LP5.frame_in_safe_zone(Frame(Rect(21, 1, 39, 59), FrameShape.OUTLINE, corner))
+
+
 def test_an_lp2_cannot_frame_a_circle(device):
     assert FrameShape.CIRCLE not in LP2.frame_shapes
+    assert FrameShape.OUTLINE not in LP2.frame_shapes
     sent = len(device.driver.transport.commands)
     with pytest.raises(ValueError, match="circle"):
         device.frame(Frame(Rect(5.0, 2.0, 20.0, 10.0), FrameShape.CIRCLE))

@@ -203,6 +203,13 @@ class LaserPecker:
         skips it. Only traced as drawn while the "Outline Preview" setting is on (``g_view`` 0); see
         :func:`~laserpecker.protocol.preview_file`. Returns the file ID.
         """
+        # A polyline counts its points in 2 bytes: a longer one goes as pieces sharing their ends.
+        step = 0xFFFF - 1
+        polylines = [
+            line[start : start + step + 1]
+            for line in polylines
+            for start in range(0, max(1, len(line) - 1), step)
+        ]
         xs = [x for line in polylines for x, _ in line]
         ys = [y for line in polylines for _, y in line]
         # The box in 0.1 mm, as LDS' getBound(…, 10) rounds it; the points are measured from its corner.

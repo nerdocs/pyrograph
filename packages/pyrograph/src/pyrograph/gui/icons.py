@@ -119,6 +119,16 @@ def _frame_circle(painter: QPainter) -> None:
     painter.drawEllipse(QRectF(4.5, 4.5, 15, 15))
 
 
+def _frame_outline(painter: QPainter) -> None:
+    _dashed(painter)
+    star = QPainterPath(QPointF(12, 3.5))
+    for point in ((14.6, 9), (20.5, 9.6), (16, 13.6), (17.4, 19.8), (12, 16.6), (6.6, 19.8), (8, 13.6),
+                  (3.5, 9.6), (9.4, 9)):
+        star.lineTo(*point)
+    star.closeSubpath()
+    painter.drawPath(star)
+
+
 _DRAW = {
     "select": _arrow,
     "pan": _hand,
@@ -134,6 +144,7 @@ _DRAW = {
     "frame-box": _frame_box,
     "frame-centre": _frame_centre,
     "frame-circle": _frame_circle,
+    "frame-outline": _frame_outline,
 }
 
 

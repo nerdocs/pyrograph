@@ -133,7 +133,7 @@ def test_framing_traces_the_box_and_stops(device):
     assert device.driver._light_thread is None
 
 
-@pytest.mark.parametrize("shape", list(FrameShape))
+@pytest.mark.parametrize("shape", [FrameShape.BOX, FrameShape.CENTRE, FrameShape.CIRCLE])
 def test_framing_traces_each_shape_about_the_field_centre(device, monkeypatch, shape):
     traced = []
     monkeypatch.setattr(device.driver, "light", traced.extend)
@@ -143,6 +143,15 @@ def test_framing_traces_each_shape_about_the_field_centre(device, monkeypatch, s
     distances = {round((x * x + y * y) ** 0.5, 6) for x, y in line}
     expected = {FrameShape.BOX: {round(200**0.5, 6)}, FrameShape.CENTRE: {0.0}, FrameShape.CIRCLE: {10.0}}
     assert distances == expected[shape], "the job is centred on the field, so the frame is too"
+
+
+def test_an_outline_frame_traces_every_line_of_the_design(device, monkeypatch):
+    traced = []
+    monkeypatch.setattr(device.driver, "light", traced.extend)
+    outlines = ((Point(10, 10), Point(20, 10)), (Point(10, 30), Point(30, 30)))
+    device.frame(Frame(Rect(10, 10, 20, 20), FrameShape.OUTLINE, outlines))
+
+    assert traced == [[(-10.0, 10.0), (0.0, 10.0)], [(-10.0, -10.0), (10.0, -10.0)]], "about the field centre"
 
 
 def test_the_cli_reads_the_lens_scale_from_a_correction_file(tmp_path, monkeypatch, capsys):

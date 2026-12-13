@@ -409,12 +409,20 @@ on the bounding box of what will burn:
   file's box: it is asked at each circle frame and switched on if it is off, with a word in the status bar.
   Nothing else changes with it — it only decides how a previewed file is traced. Only machines whose
   firmware traces files (`Model.vector_preview`) offer the circle, so the LP2 has none.
+* **Outline** — the design itself, as LDS' vector preview shows it: every shape and text in a visible layer
+  along its outline, every image (raster or relief) as its box, turned with it (`job.frame_outlines`).
+  Fills aren't hatched, since a frame is about where the edges land. Like the others it covers the whole
+  document, not the selection. The LP5 uploads it as one path file and traces it like the circle; a design
+  it already holds isn't sent again, and the device keeps its last 399 files itself, so framing often
+  costs nothing. The galvo draws it with its pointer, which can't be switched off between two outlines,
+  so the jumps between them show. A busy design makes a long loop, redrawn more slowly.
 
 A shape the connected machine can't trace is greyed out, and a choice of one falls back to the box on
-connecting. The safe-zone note checks the points the chosen shape passes through, so a circle that keeps
-clear of the LP5's corners frames without one. The icon shows the shape chosen, so a frame that will trace
-a circle says so before it is pressed. A frame that leaves the bed is refused, as Engrave refuses it: it
-would show where nothing can burn (`DeviceProfile.cannot_frame`, which the command line's `frame` asks too).
+connecting. The safe-zone note checks the points the chosen shape passes through (every point of an
+outline), so a circle that keeps clear of the LP5's corners frames without one. The icon shows the shape
+chosen, so a frame that will trace a circle says so before it is pressed. A frame that leaves the bed is
+refused, as Engrave refuses it: it would show where nothing can burn (`DeviceProfile.cannot_frame`, which
+the command line's `frame` asks too). So is an outline frame of a design with nothing that has an outline.
 
 ## Not there yet
 

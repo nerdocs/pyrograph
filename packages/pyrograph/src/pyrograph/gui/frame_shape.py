@@ -25,6 +25,10 @@ SHAPES = {
         "The largest circle inside the bounding box: it sits on the rim of a coin or other round piece "
         "as wide as the design",
     ),
+    FrameShape.OUTLINE: (
+        "Outline",
+        "The design itself: every shape and text along its outline, every image as its box",
+    ),
 }
 """What the menu offers, as ``shape: (label, tooltip)``, the default first."""
 

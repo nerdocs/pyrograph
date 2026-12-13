@@ -19,7 +19,7 @@ from enum import Enum
 from typing import Protocol
 
 from ..document import Document, Point, Rect
-from ..job import RasterJob, has_greys, is_relief, wants_raster
+from ..job import RasterJob, frame_outlines, has_greys, is_relief, wants_raster
 
 
 class DeviceState(Enum):
@@ -71,14 +71,16 @@ class DeviceStatus:
 class FrameShape(Enum):
     """What a frame traces on the work, given the bounding box of what will burn.
 
-    The box is the default and what every machine can do. The other two are for lining up round work —
-    a coin, a token — where a box's corners hang off the piece: the centre is LDS' "Center point" mode, a
-    dot on the box's centre; the circle is the largest one inside the box, which sits on the rim of a
-    round piece of the box's width."""
+    The box is the default and what every machine can do. The centre and the circle are for lining up
+    round work — a coin, a token — where a box's corners hang off the piece: the centre is LDS' "Center
+    point" mode, a dot on the box's centre; the circle is the largest one inside the box, which sits on the
+    rim of a round piece of the box's width. The outline traces the design itself, every shape as drawn and
+    every image as its box (:func:`~pyrograph.job.frame_outlines`), as LDS' vector preview does."""
 
     BOX = "box"
     CENTRE = "centre"
     CIRCLE = "circle"
+    OUTLINE = "outline"
 
 
 CENTRE_DOT_MM = 0.1
@@ -88,7 +90,9 @@ CENTRE_DOT_MM = 0.1
 def frame_points(bounds: Rect, shape: FrameShape, segments: int = 72) -> list[Point]:
     """The points ``shape`` passes through on ``bounds``, in order: the closed box, the single centre, or
     ``segments`` points round the inscribed circle, closed, starting at the top and going clockwise on
-    screen."""
+    screen. Not the outline, which comes from the design rather than its box (:class:`Frame`)."""
+    if shape is FrameShape.OUTLINE:
+        raise ValueError("an outline frame is traced from the design, not from its box")
     cx, cy = bounds.x + bounds.width / 2, bounds.y + bounds.height / 2
     if shape is FrameShape.CENTRE:
         return [Point(cx, cy)]
@@ -115,15 +119,25 @@ class Frame:
 
     bounds: Rect
     shape: FrameShape = FrameShape.BOX
+    outlines: tuple[tuple[Point, ...], ...] = ()
+    """The design's own lines, which the outline traces (:func:`~pyrograph.job.frame_outlines`). Empty for
+    the other shapes."""
 
     @classmethod
     def of(cls, document: Document, shape: FrameShape = FrameShape.BOX) -> Frame | None:
         """The frame of ``shape`` on ``document``'s visible objects, or ``None`` if there are none."""
         bounds = document.bounds()
-        return None if bounds is None else cls(bounds, shape)
+        if bounds is None:
+            return None
+        if shape is not FrameShape.OUTLINE:
+            return cls(bounds, shape)
+        return cls(bounds, shape, tuple(tuple(line) for line in frame_outlines(document)))
 
     def lines(self, segments: int = 72) -> list[list[Point]]:
-        """The polylines the frame traces, in device millimetres (:func:`frame_points`)."""
+        """The polylines the frame traces, in device millimetres: the design's outlines, or the one line
+        :func:`frame_points` gives."""
+        if self.shape is FrameShape.OUTLINE:
+            return [list(line) for line in self.outlines]
         return [frame_points(self.bounds, self.shape, segments)]
 
 
@@ -311,15 +325,18 @@ class DeviceProfile:
 
     def cannot_frame(self, frame: Frame) -> str:
         """Why ``frame`` can't be traced on this machine, or empty if it can: a shape it can't trace
-        (:attr:`frame_shapes`), or a frame that leaves the bed. That is refused as Engrave refuses it: it would
-        show where nothing can burn, and an LP5 can't even encode a traced file there."""
+        (:attr:`frame_shapes`), an outline with no lines, or a frame that leaves the bed. That is refused as
+        Engrave refuses it: it would show where nothing can burn, and an LP5 can't even encode a traced file
+        there."""
         if frame.shape not in self.frame_shapes:
             return f"the {self.name} has no {frame.shape.value} frame"
+        if frame.shape is FrameShape.OUTLINE and not frame.outlines:
+            return "nothing to trace — no visible object has an outline"
         return self.outside(frame.bounds)
 
     def frame_in_safe_zone(self, frame: Frame) -> bool:
         """Whether ``frame`` stays in the safe zone. For the box that is LDS' check, its four corners; for the
-        other shapes every point they trace."""
+        other shapes every point they trace (every point of the design's outlines for the outline)."""
         if frame.shape is FrameShape.BOX:
             return self.box_in_safe_zone(frame.bounds)
         return all(self.in_safe_zone(point) for line in frame.lines() for point in line)

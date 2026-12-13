@@ -79,8 +79,6 @@
   test (an LDS outline burn, laserpecker-lp5 `docs/test-plan.md`); a tighter shape or a refusal before
   engraving may follow from that. Only the frame's four corners are checked, as in LDS (the centre and
   circle frames check the points they trace).
-- **An outline frame** — tracing the job's own vector outlines, images as their boxes, as LDS' vector
-  preview does — is now a path file away on the LP5 and a polyline away on the galvo.
 - **No spooler.** `LaserDevice.run()` blocks until the job is handed over and the caller polls
   `status()`. A queue with priorities (`docs/architecture.md`) is only worth building once the GUI
   needs to stay responsive.

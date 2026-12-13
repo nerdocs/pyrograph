@@ -194,9 +194,9 @@ def main(argv: list[str] | None = None) -> int:
     frame.add_argument("--power", type=int, default=1)
     frame.add_argument(
         "--shape",
-        choices=("box", "centre", "circle"),
+        choices=("box", "centre", "circle", "outline"),
         default="box",
-        help="trace the box, a dot on its centre, or the largest circle inside it",
+        help="trace the box, a dot on its centre, the largest circle inside it, or the design's outlines",
     )
     frame.set_defaults(func=cmd_frame)
 
