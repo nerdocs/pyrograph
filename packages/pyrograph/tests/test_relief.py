@@ -171,6 +171,36 @@ def test_a_diagonal_scan_samples_every_pixel_of_a_filled_mask():
     assert max(b - a for a, b in zip(offsets, offsets[1:])) == pytest.approx(1.0)
 
 
+@pytest.mark.parametrize("angle", [0, 30, 90, 200])
+def test_scanning_a_band_of_lines_at_a_time_changes_nothing(angle, monkeypatch):
+    """The lines are worked through in bands to keep memory down; where a band ends must not show, not
+    even in which way the next line runs."""
+    import pyrograph.relief as relief
+
+    mask = np.random.default_rng(5).random((23, 17)) > 0.4
+    whole = scan_runs(mask, angle)
+    for band in (1, 7):
+        monkeypatch.setattr(relief, "_BAND_SAMPLES", band)
+        assert scan_runs(mask, angle) == whole
+
+
+@pytest.mark.parametrize("lines_before", [0, 1])
+def test_a_band_turns_every_other_burning_line_round(lines_before):
+    """Lines 0, 2 and 5 of the band burn; which of them run backwards carries on from the bands before, and
+    a backward line takes its runs last to first, each end to beginning."""
+    from pyrograph.relief import _to_and_fro
+
+    rows = np.array([0, 0, 2, 5, 5])
+    first, last = np.array([0.0, 4.0, 1.0, 0.0, 6.0]), np.array([2.0, 5.0, 3.0, 1.0, 8.0])
+    rows, first, last, lines = _to_and_fro(rows, first, last, lines_before)
+    assert lines == 3
+    runs = list(zip(rows.tolist(), first.tolist(), last.tolist()))
+    if lines_before == 0:
+        assert runs == [(0, 0.0, 2.0), (0, 4.0, 5.0), (2, 3.0, 1.0), (5, 0.0, 1.0), (5, 6.0, 8.0)]
+    else:
+        assert runs == [(0, 5.0, 4.0), (0, 2.0, 0.0), (2, 1.0, 3.0), (5, 8.0, 6.0), (5, 1.0, 0.0)]
+
+
 @pytest.mark.parametrize("angle", [0, 30, 45, 90, 135, 200, 315])
 def test_no_scan_line_leaves_the_mask_box(angle):
     """The job's header claims the image's box; the machine checks the bed against that alone."""
