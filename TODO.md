@@ -32,13 +32,14 @@
   machine. A scan, a `status` and one upload over BLE is the test.
 - **No disconnect handling on BLE.** If the link drops, nothing notices: every call waits out its timeout
   and there is no reconnect. `BleakClient` takes a `disconnected_callback` that would make it visible.
-- CLI lacks `delete` (file removal) and a way to engrave an already uploaded file ID. `delete_file` is
-  built but never sent to a device.
-- **Uploaded files accumulate.** Every distinct image leaves a file on the device, and nothing removes it.
-  The file-ID query answers in a single 133-byte frame, which holds 31 IDs — the captured reply had exactly
-  31, so what happens beyond that, and what the device does when its storage is full, is unknown. Deleting
-  the previous upload before sending the next one is the obvious next step, but the delete command is
-  untested.
+- CLI lacks `delete` (file removal) and a way to engrave an already uploaded file ID.
+  `LaserPecker.delete_file` works on an LP5 (2026-12-13).
+- **Uploaded files accumulate on an LP2.** Every distinct image leaves a file on the device, and nothing
+  removes it. The file-ID query answers in a single 133-byte frame, which holds 31 IDs — the captured reply
+  had exactly 31, so what happens beyond that, and what the device does when its storage is full, is
+  unknown; the LP2's firmware hasn't been read for it. (Perhaps the stuck uploads in `docs/protocol.md`.)
+  An LP5 needs nothing: it keeps 399 files as a ring and drops the oldest itself (`docs/protocol.md` §3.4),
+  and deleting from the middle would only upset that order.
 - `MockTransport` answers only what the driver asks for; it is no firmware simulator.
 - Only LP2 and LP5 device data is present (`laserpecker.models`); LP3, LP4 and the rest of LDS' device table
   are not filled in.
@@ -50,8 +51,8 @@
   vectors to an LP5 as `0x30` point files (WebAssembly `svg_to_points_wasm`, decoded since) and uses `0x20`
   for relief and metal cutting. Not yet tried: the IR laser on a vector job,
   hatched fills on the machine, large files.
-- The file-ID query lists no files on an LP5, before or after an acknowledged upload; on the LP2 it lists
-  them. Either the LP5 answers it differently or keeps no files.
+- The file-ID query lists no files on an LP5: its handler is a stub. Query state 10 (`has_file`) answers
+  for one ID instead.
 - **Material data, paper, 20 mm motif at 254 dpi:** power 15 / depth 30 leaves nothing at all; power 30 /
   depth 50 marks a filled area solidly, a 0.1 mm outline barely, a 0.3 mm outline clearly. No other
   material has been measured.
@@ -78,9 +79,6 @@
   test (an LDS outline burn, laserpecker-lp5 `docs/test-plan.md`); a tighter shape or a refusal before
   engraving may follow from that. Only the frame's four corners are checked, as in LDS (the centre and
   circle frames check the points they trace).
-- **Circle frames leave files on the LP5.** Each one uploads a path file (a new ID whenever the circle
-  moves or changes size); the device's file list holds 400 and nothing deletes them yet. The delete
-  command (`0x05` state 6) is untested.
 - **An outline frame** — tracing the job's own vector outlines, images as their boxes, as LDS' vector
   preview does — is now a path file away on the LP5 and a polyline away on the galvo.
 - **No spooler.** `LaserDevice.run()` blocks until the job is handed over and the caller polls

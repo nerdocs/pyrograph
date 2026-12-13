@@ -66,3 +66,17 @@ def test_long_file_id_frame_checksum():
     buf = frame("file_ids")
     assert len(buf) == 133
     assert buf[2] == 130  # single length byte, payload counted from func
+
+
+# Replies captured from an LP5 (firmware 8.0.9) over USB on 2026-12-13.
+LP5_FILE_CACHED = bytes.fromhex("aabb0c000a0001010000000320002f")
+LP5_FILE_NOT_CACHED = bytes.fromhex("aabb0c000a0001000000000320002e")
+LP5_DELETED = bytes.fromhex("aabb08050601000000000c")
+LP5_NOT_DELETED = bytes.fromhex("aabb08050600000000000b")
+
+
+def test_lp5_file_replies_validate_and_carry_their_answer_where_read():
+    for reply in (LP5_FILE_CACHED, LP5_FILE_NOT_CACHED, LP5_DELETED, LP5_NOT_DELETED):
+        assert p.frame_complete(reply)
+    assert (LP5_FILE_CACHED[7], LP5_FILE_NOT_CACHED[7]) == (1, 0)
+    assert (p.parse_file_status(LP5_DELETED), p.parse_file_status(LP5_NOT_DELETED)) == (1, 0)

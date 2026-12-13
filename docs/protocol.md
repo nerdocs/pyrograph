@@ -133,14 +133,14 @@ Request: `func=0x00`, `data = [state, 0, 0, 0, 0]` (5 bytes, padding differs per
 | state | Returns | Parser |
 | --- | --- | --- |
 | 0 | working status | `WorkStatusResult`, §4.1 |
-| 1 | list of file IDs on SD card | 4-byte big-endian IDs from offset 5, stride 4. An LP5 lists none, before or after an upload |
+| 1 | list of file IDs on SD card | 4-byte big-endian IDs from offset 5, stride 4. An LP5 lists none: its handler is a stub (8.0.9, `0x08016780`) |
 | 2 | device settings | `SettingResult`, §4.2 |
 | 3 | firmware version | `VersionResult`, §4.3 |
 | 5 | MAC address | bytes 7, 8, 9 (hex, last three octets) |
 | 7 | named file list (long frame) | 8-byte hex index + NUL-terminated name, from offset 19 |
 | 8 | device name | UTF-8 from offset 6, length `buf[2]-6` |
 | 9 | connectivity | `deviceConnectResult`: `ble=buf[6]`, `wifi=buf[7]`, `tcp=buf[8]`, IP string from 9 |
-| 10 | is file ID cached? | `data = [10, 0, mount, id32]`, `mount` 1 = SD, 0 = USB stick |
+| 10 | is file ID cached? | `data = [10, 0, mount, id32]`, `mount` 1 = SD, 0 = USB stick. Byte 7 of the reply is 1 if held: answered by an LP5 (its only way to ask), not by an LP2 |
 | 11 | Wi-Fi module version | text fields from offset 6 |
 | 12 | camera domain | comma-separated JSON from offset 6 |
 | 13 | Wi-Fi provisioning progress | — |
@@ -238,7 +238,28 @@ Reply: `fileStatusResult.rev == 1` means "ready, send the data". LDS waits up to
 For line (`fill`) data the announced length is `64 + 6 × line_count`.
 
 **Delete** — `data = [state, index32, 0, mount]`:
-`state` 4 = erase everything, 6 = erase by index, 7 = erase by name (NUL-terminated string follows).
+`state` 4 = erase everything, 6 = erase by index, 7 = erase by name (NUL-terminated string follows), as LDS
+names them. LDS only deletes from its file-manager screen, on the USB stick (`mount` 0); it never deletes
+the files it uploads for jobs and previews.
+
+On an LP5 (8.0.9, `0x0801124c`; delete by ID measured 2026-12-13):
+
+* `state` 6, `mount` 1 deletes the file whose **ID** is `index` (`0x0801b548`) and frees its slot. Reply
+  `aabb 08 05 06 <result> 00 00 00 …`: result 1 if it was there, 0 if not. With `mount` 0 `index` is the
+  Nth file on the stick instead.
+* `state` 4 erases every stored job file and the ID table (`0x0801b41c`; read, not run). It also zeroes
+  four bytes of EEPROM at address 8 whose use is unknown.
+* `state` 7 lists file names in a long `AA CC` frame; it deletes nothing.
+
+**How an LP5 keeps its files** (8.0.9, read). Files go to the internal SD card (`mount` 1) as
+`LaserPeckerFile/<header name>(<id hex>).lpb`, with a 400-slot ID table in EEPROM. A finished upload takes
+the first free slot and deletes the file in the slot after it, so at most 399 are kept and the oldest go
+first: **storage never needs clearing by the host**. An upload that wouldn't fit evicts files by slot until
+it does, and is refused (`[5, 1, 0]`) only if nothing more can go. A delete leaves a hole, which the next
+upload takes, dropping the file after it, oldest or not; deleting the newest file is harmless, since the
+slot after it is the one already free. Uploading an ID it holds under the same header name replaces the
+file. The name must be one FAT takes, or the upload fails at its end (`[5, 2, 0]`), keeping any old file.
+A card with no filesystem is formatted, on upload or at boot.
 
 ### 3.5 `0x06` — write settings
 
@@ -364,8 +385,8 @@ Sequence used by LDS for a raster image (`sendImageFile` → `sendFile`), all ov
 ### 5.1 File ID
 
 `fileId = parseInt(hashSum(MD5(name)), 16)` — a 32-bit integer derived from the file name. Any stable 32-bit
-number works as long as the same value is used in the header and in `print start`. Query state 1 (or 10) tells
-whether the ID is already cached on the device, which lets LDS skip the upload entirely.
+number works as long as the same value is used in the header and in `print start`. Query state 1 (or 10 on an
+LP5) tells whether the ID is already cached on the device, which lets LDS skip the upload entirely.
 
 **The ID is the identity of the stored content, and the device keeps what it already has.** Uploading a new
 image under an ID the device already stores does not replace it: the transfer is acknowledged, and the

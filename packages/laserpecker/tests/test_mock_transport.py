@@ -116,6 +116,20 @@ def test_a_held_job_with_an_error_is_stopped_instead_of_waited_for():
     assert device.status().finished, "the held job was not stopped"
 
 
+def test_an_lp5_says_whether_it_holds_a_file_and_deletes_it():
+    device = LaserPecker(MockTransport(sw_version=800))
+    file_id = device.preview_path([[(10.0, 10.0), (20.0, 10.0), (20.0, 20.0)]])
+    assert device.has_file(file_id)
+    uploads = len(device.transport.uploads)
+
+    device.preview_path([[(10.0, 10.0), (20.0, 10.0), (20.0, 20.0)]])
+    assert len(device.transport.uploads) == uploads, "a file it holds isn't sent again"
+
+    assert device.delete_file(file_id)
+    assert not device.has_file(file_id)
+    assert not device.delete_file(file_id), "nothing left to delete"
+
+
 def _upload_with(transport: MockTransport, stray: bytes | None = None, end_reply: bytes | None = None) -> None:
     """Upload a small raster, with ``stray`` arriving while the payload goes out, and the device's answer at
     the end replaced by ``end_reply`` (``b""`` for none at all)."""

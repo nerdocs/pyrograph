@@ -153,6 +153,23 @@ class LaserPecker:
         self.write_settings(settings)
         return self.settings()
 
+    def has_file(self, file_id: int) -> bool:
+        """Whether the device already holds a file under ``file_id`` (query state 10, LDS' ``getIsFileCache``:
+        reply byte 7 is 1). Answered by an LP5 (measured 2026-12-13), where it is the only way to ask: its
+        file-ID query (:meth:`file_ids`) answers no IDs at all. An LP2 doesn't answer it."""
+        return self.request(p.query_file_cached(file_id), expect_func=p.Func.QUERY)[7] == 1
+
+    def delete_file(self, file_id: int) -> bool:
+        """Delete the stored file ``file_id`` (``0x05`` state 6, ``mount`` 1). True if the device had it.
+
+        Rarely worth doing on an LP5: it keeps at most 399 files as a ring, dropping the oldest as it takes
+        a new one, and an upload that wouldn't fit evicts older files first (8.0.9, ``0x0802d970``,
+        ``0x08018c98``). A hole left by a delete takes the next upload, and the file after the hole is then
+        dropped, oldest or not; deleting the newest file is the exception, since the slot after it is the
+        one already kept free."""
+        reply = self.request(p.delete_file(file_id, state=6, mount=1), expect_func=p.Func.FILE)
+        return p.parse_file_status(reply) == 1
+
     def file_ids(self) -> list[int]:
         return p.parse_file_ids(self.request(p.query(p.Query.FILE_IDS)))
 
@@ -181,9 +198,10 @@ class LaserPecker:
     def preview_path(self, polylines: list[list[tuple[float, float]]], power: int = 1, name: str = "") -> int:
         """Trace ``polylines`` (device millimetres) as solid lines with the preview light, until stopped.
 
-        Uploads them as a path file (``0x30``), the way LDS' unused vector preview does, then previews that
-        file (``0x02`` state 1). Only traced as drawn while the "Outline Preview" setting is on (``g_view``
-        0); see :func:`~laserpecker.protocol.preview_file`. Returns the file ID.
+        Uploads them as a path file (``0x30``), the way LDS' vector preview does, then previews that file
+        (``0x02`` state 1). A file the device already holds isn't sent again (:meth:`has_file`), as LDS
+        skips it. Only traced as drawn while the "Outline Preview" setting is on (``g_view`` 0); see
+        :func:`~laserpecker.protocol.preview_file`. Returns the file ID.
         """
         xs = [x for line in polylines for x, _ in line]
         ys = [y for line in polylines for _, y in line]
@@ -203,7 +221,8 @@ class LaserPecker:
             polylines=len(polylines),
             name=name,
         )
-        self._upload(header, payload)
+        if not self.has_file(file_id):
+            self._upload(header, payload)
         self.send(p.preview_file(file_id, power))
         return file_id
 

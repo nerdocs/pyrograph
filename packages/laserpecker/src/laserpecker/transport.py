@@ -351,6 +351,9 @@ class MockTransport:
             self.uploads[-1] += data[:take]
             self._expect_payload -= take
             if not self._expect_payload:
+                file_id = int.from_bytes(self.uploads[-1][5:9], "big")
+                if file_id not in self.files:
+                    self.files.append(file_id)
                 self._replies.append(self._file_ack())
             data = data[take:]
             if not data:
@@ -376,11 +379,18 @@ class MockTransport:
         self.commands.append(frame)
         func = frame[3]
         if func == p.Func.QUERY:
-            self._handle_query(frame[4])
+            self._handle_query(frame[4], frame)
         elif func == p.Func.FILE and frame[4] == 1:
             self._expect_payload = int.from_bytes(frame[5:9], "big")
             self.uploads.append(b"")
             self._replies.append(self._file_ack())
+        elif func == p.Func.FILE and frame[4] == 6:
+            # Delete by ID, answered as an LP5 answers it (measured): state, then 1 if the file was there.
+            file_id = int.from_bytes(frame[5:9], "big")
+            found = file_id in self.files
+            if found:
+                self.files.remove(file_id)
+            self._replies.append(p.build_frame(p.Func.FILE, [(6, 1), (int(found), 1), (0, 1), (0, 1), (0, 1)]))
         elif func == p.Func.PRINT:
             self._handle_print(frame)
             self._replies.append(p.build_frame(p.Func.PRINT, [(1, 1)]))
@@ -398,7 +408,7 @@ class MockTransport:
         else:
             self._replies.append(p.build_frame(func, [(1, 1)]))
 
-    def _handle_query(self, state: int) -> None:
+    def _handle_query(self, state: int, frame: bytes) -> None:
         p = self._p
         if state == p.Query.STATUS:
             self._replies.append(self._status())
@@ -417,7 +427,13 @@ class MockTransport:
                     [(len(self.files), 1)] + [(f, 4) for f in self.files] + [(0, 1), (0, 1)],
                 )
             )
-        # The real LP2 does not answer a name query at all, so neither do we.
+        elif state == p.Query.FILE_CACHED and int.from_bytes(self.VERSION_REPLY[4:6], "big") >= 800:
+            # As an LP5 answers (measured): state, 0, mount, cached?, then bytes it doesn't explain.
+            mount, file_id = frame[6], int.from_bytes(frame[7:11], "big")
+            cached = int(mount == 1 and file_id in self.files)
+            fields = [(state, 1), (0, 1), (mount, 1), (cached, 1), (0, 1), (0, 1), (0, 1), (0x320, 2)]
+            self._replies.append(p.build_frame(p.Func.QUERY, fields))
+        # The real LP2 does not answer a name query, or the file-cached one, so neither do we.
 
     def _handle_print(self, frame: bytes) -> None:
         p = self._p

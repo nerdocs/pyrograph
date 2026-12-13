@@ -14,6 +14,10 @@
   (`protocol.path_payload`, `path_header`), file preview (`preview_file`, `LaserPecker.preview_path`),
   `LaserPecker.set_outline_preview`, and the multi-rectangle preview (`preview_rects`, traced on an LP5 but
   not used by the application).
+- LaserPecker driver: `has_file` (query state 10, which an LP5 answers) and `delete_file` (`0x05` state 6),
+  both run on an LP5. A previewed path file the device already holds isn't uploaded again. A file header's
+  name has the characters FAT can't hold replaced, since an LP5 names the stored file after it. An LP5
+  needs no cleaning up: it keeps its last 399 files and drops the oldest itself.
 - LaserPecker driver: an upload waits for the device's file acknowledgement, skipping any other frame that
   arrives meanwhile instead of taking it for a refusal. A failed upload now says whether nothing came back
   in 60 s or the device refused the file at its end (with its reply), and names any other frames received.

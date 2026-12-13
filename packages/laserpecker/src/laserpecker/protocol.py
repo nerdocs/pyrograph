@@ -301,7 +301,13 @@ def open_file_transfer(payload_len: int) -> bytes:
 
 
 def delete_file(index: int, state: int = 6, mount: int = 1) -> bytes:
-    """``state`` 4 = erase all, 6 = erase by index, 7 = erase by name."""
+    """Delete stored files: ``[state, index (4), 0, mount]`` (LDS ``deleteFileCommand``).
+
+    On an LP5 (8.0.9, ``0x0801b548``; measured 2026-12-13): ``state`` 6 with ``mount`` 1 (its internal SD
+    card) deletes the file whose ID is ``index``; the reply is ``[6, result, …]``, result 1 if it was
+    there. ``state`` 4 erases every stored job file. With ``mount`` 0 (a USB stick) ``index`` is the Nth
+    file instead. ``state`` 7, which LDS calls erase by name, lists file names on an LP5 rather than
+    deleting anything."""
     return build_frame(Func.FILE, [(state, 1), (index, 4), (0, 1), (mount, 1)])
 
 
@@ -380,8 +386,15 @@ def raster_header(
     return bytes(h)
 
 
+_NOT_IN_FILE_NAMES = set('\\/:*?"<>|') | {chr(code) for code in range(32)}
+"""Characters FAT refuses in a file name. An LP5 names the stored file after the header's name
+(``<name>(<id>).lpb``, 8.0.9 ``0x080218ac``), and a rename it can't do fails the upload at its very end."""
+
+
 def header_name(name: str) -> bytes:
-    """``name`` as UTF-8 for a file header's 29-byte name field, cut at a character boundary."""
+    """``name`` as UTF-8 for a file header's 29-byte name field, cut at a character boundary, with the
+    characters a FAT file name can't hold replaced by ``_``."""
+    name = "".join("_" if char in _NOT_IN_FILE_NAMES else char for char in name)
     return name.encode("utf-8")[:29].decode("utf-8", errors="ignore").encode("utf-8")
 
 

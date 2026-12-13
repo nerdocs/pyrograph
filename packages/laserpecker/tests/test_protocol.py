@@ -92,6 +92,11 @@ def test_a_path_header_lays_out_the_box_and_polyline_count():
     assert header[34:35] == b"x" and len(header) == 64
 
 
+def test_a_header_name_drops_what_a_fat_file_name_cannot_hold():
+    assert p.header_name('a/b:c*d?"e<f>g|h\\i\nj') == b"a_b_c_d__e_f_g_h_i_j"
+    assert p.header_name("Münze (1)") == "Münze (1)".encode()
+
+
 def test_file_transfer_adds_header_length():
     frame = p.open_file_transfer(1000)
     assert int.from_bytes(frame[5:9], "big") == 1064
