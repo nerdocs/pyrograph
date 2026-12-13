@@ -122,6 +122,10 @@ class DeviceProfile:
     raster layer (:attr:`laserpecker.models.Model.grey_rasters`: the LP2, and the LP5 with its firmware's
     broken right-to-left rows)."""
 
+    grey_raster_experimental: bool = False
+    """:attr:`grey_raster` is untried on real hardware (the LP2): it burns, with a warning
+    (:meth:`experimental`)."""
+
     rotary: bool = False
     autofocus: bool = False
 
@@ -211,6 +215,22 @@ class DeviceProfile:
                     f"has {names}; pick one of its lasers for that layer"
                 )
         return ""
+
+    def experimental(self, document) -> list[str]:
+        """What ``document`` asks of this machine that is experimental here: allowed, but untried on real
+        hardware, so whoever burns it is told before it starts. One line per layer, empty if nothing is."""
+        if not self.grey_raster_experimental:
+            return []
+        return [
+            f"{layer.name}: greyscale raster on the {self.name} is experimental — worked out from its firmware, "
+            "not yet burnt on one. Try it on scrap first."
+            for layer in document.layers
+            if layer.visible
+            and layer.objects
+            and not is_relief(layer)
+            and self.runs_raster(layer)
+            and has_greys(layer)
+        ]
 
     def in_safe_zone(self, point: Point) -> bool:
         """Whether ``point`` is inside :attr:`safe_zone` or on its edge. Always true where there is none."""

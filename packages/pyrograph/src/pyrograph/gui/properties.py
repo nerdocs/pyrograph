@@ -191,7 +191,8 @@ class PropertiesPanel(QWidget):
             "Threshold: burn every pixel darker than the threshold, for an image already dithered elsewhere"
             " or crisp line art. Resampled without smoothing, so no pixel is invented.\n"
             "Greyscale: keep the greys as they are, for an image whose levels were prepared elsewhere. On a"
-            " relief layer it is a depth map: the darker, the deeper."
+            " relief layer it is a depth map: the darker, the deeper. On a raster layer each dot burns at its"
+            " grey's share of the layer's power (LaserPeckers only; experimental on the LP2)."
         )
         self.mode.activated.connect(self._apply_mode)
         self.threshold, self._threshold_row = self._level_control(

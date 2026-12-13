@@ -366,6 +366,8 @@ class DeviceWorker(QObject):
         if problem:
             self.failed.emit(f"Not engraving: {problem}")
             return
+        for note in self.device.profile.experimental(document):
+            self.warned.emit(note)
         self._busy, self._stop = True, False
         self.busy.emit(True)
         try:

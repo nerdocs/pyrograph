@@ -467,3 +467,16 @@ def test_what_a_machine_cannot_engrave_is_found_before_anything_burns():
     assert LP2.cannot_engrave(hidden) == "", "a hidden layer doesn't burn"
     unknown = replace(LP2, lasers=())
     assert unknown.cannot_engrave(document(1064)) == "", "a machine that doesn't say takes any laser"
+
+
+def test_greyscale_raster_on_the_lp2_burns_with_a_warning_until_tried_on_one():
+    from pyrograph.document import ImageObject
+
+    def document(mode="greyscale", **params):
+        image = ImageObject(data=b"", width_mm=5.0, height_mm=5.0, mode=mode)
+        return Document(layers=[Layer(name="L", params=LaserParams(**params), objects=[image])])
+
+    assert LP2.cannot_engrave(document()) == "", "allowed"
+    assert "experimental" in " ".join(LP2.experimental(document()))
+    assert LP2.experimental(document(mode="dither")) == []
+    assert LP5.experimental(document()) == [], "burnt on an LP5, its fault documented"

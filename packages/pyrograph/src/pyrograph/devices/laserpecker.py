@@ -70,6 +70,7 @@ def profile_for_model(model: models.Model) -> DeviceProfile:
         # Relief goes the same way, with the lift moving between slices (M3020/M3021 in the file).
         relief=model.gcode_files,
         grey_raster=model.grey_rasters,
+        grey_raster_experimental=model.grey_rasters_experimental,
         rotary=True,
         autofocus=True,
         depth_speeds=model.depth_speed_mm_s,

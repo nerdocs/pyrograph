@@ -191,8 +191,9 @@ and each image's *Mode* decides what its dots are:
   power, black all of it, white nothing (`DeviceProfile.grey_raster`). It goes as one byte per pixel
   (`0x10`), the way LDS sends its 2.5D images. On a machine without it (a galvo) such a layer is refused
   before anything burns.
-  * **LP2:** its firmware scales the greys by the layer's power and reads every row correctly (from the
-    firmware, not yet burnt on one).
+  * **LP2: experimental.** Its firmware scales the greys by the layer's power and reads every row correctly
+    — worked out from the firmware and emulated, but not yet burnt on one. It burns, with a warning before
+    it starts (`DeviceProfile.grey_raster_experimental`), until someone has tried it on real hardware.
   * **LP5: known firmware fault.** It burns left-to-right rows as they should be, but every right-to-left
     row fires all its dots at the level of that row's *last* pixel (firmware 8.0.9; LDS' own 2.5D mode does
     the same). So every other row is wrong: an image whose rows end in white loses every other row, one

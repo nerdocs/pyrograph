@@ -92,12 +92,11 @@
 - Image mode Greyscale: the greys are kept as they are, resampled nearest-neighbour, for an image whose
   levels were prepared elsewhere. On a relief layer it is a depth map. On a raster layer each dot burns at
   its grey's share of the layer's power, sent one byte per pixel as LDS sends its 2.5D images: on an LP2
-  (from its firmware, not yet burnt on one), and on an LP5 with a known firmware fault — every
+  (experimental, with a warning before it burns: from its firmware, not yet burnt on one), and on an LP5 with a known firmware fault — every
   right-to-left row burns at the level of its last pixel, as LDS' 2.5D does. Elsewhere such a layer is
   refused before anything burns.
-- A layer's *Burn as* — Auto, Raster or Relief — replaces the "Force raster" switch; older files'
-  switch opens as Raster. An image's mode and its layer's *Burn as* are independent: every combination
-  burns, or is refused up front.
+- A layer's *Burn as* — Auto, Raster or Relief — replaces the "Force raster" switch. An image's mode and
+  its layer's *Burn as* are independent: every combination burns, or is refused up front.
 - Relief (deep engraving), on the LP5: a layer set to Relief is cut in slices with the head stepping down
   between them; a Greyscale image on it is a depth map. Greys become slices as in LightBurn's 3D Sliced mode,
   thresholds spread evenly from white to black: grey `g` is cut `(255 − g) / 255 × slices` times, so an image

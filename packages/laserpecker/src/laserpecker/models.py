@@ -104,6 +104,10 @@ class Model:
     LDS sends it, since no other format it takes from a file carries a power per dot
     (``docs/protocol.md`` §5.3, §7)."""
 
+    grey_rasters_experimental: bool = False
+    """:attr:`grey_rasters` is worked out from the firmware and emulated, but has never been burnt on the
+    machine: the LP2. A job using it is sent, with a warning, until someone has tried it on real hardware."""
+
     pixel_power: bool = False
     """Fires each dot of an unpacked raster at ``255 − pixel`` and ignores print start's power, as an LP5
     does, so the layer's power has to be written into the pixels (:func:`~laserpecker.imaging.with_dot_power`)."""
@@ -179,6 +183,7 @@ LP2 = Model(
     lasers=(LaserSource(0, 450, 5),),
     packed_versions=((315, 349), (359, 369), (374, 399)),
     grey_rasters=True,
+    grey_rasters_experimental=True,
     raster_speed=False,
     dot_dwell_us=20.0,
 )
