@@ -314,27 +314,79 @@ def test_the_worker_burns_every_slice_in_turn(app):
         assert any(label.startswith(slice_label) for label in labels), labels
 
 
-def test_a_relief_stopped_partway_brings_the_head_back_up(app):
+def _relief_worker(fail_on: int | None = None, abort_on: int | None = None):
+    """A worker on a mock LP5 whose ``fail_on``-th upload fails, or whose ``abort_on``-th is aborted from the
+    panel as it goes out; with what it warns of, and the slice it says to start at next."""
     from pyrograph.gui.device import DeviceWorker
 
     worker = DeviceWorker()
     worker.device = _lp5()
-    warnings: list[str] = []
-    worker.warned.connect(warnings.append)
+    worker.warnings, worker.resumes = [], []
+    worker.warned.connect(worker.warnings.append)
+    worker.resume_slice.connect(worker.resumes.append)
     run = worker.device.run
     calls = {"n": 0}
 
-    def failing_third(job, name="", progress=None):
+    def run_once(job, name="", progress=None):
         calls["n"] += 1
-        if calls["n"] == 3:
-            raise RuntimeError("cable pulled")
+        if calls["n"] == fail_on:
+            raise RuntimeError("device did not acknowledge the upload")
         run(job, name=name, progress=progress)
+        if calls["n"] == abort_on:
+            worker.abort()
 
-    worker.device.run = failing_third
+    worker.device.run = run_once
+    return worker
+
+
+def _sent(worker) -> list[str]:
+    return [upload[64:].decode() for upload in worker.device.driver.transport.uploads]
+
+
+def test_a_relief_stopped_by_a_fault_leaves_the_head_where_the_next_slice_burns(app):
+    worker = _relief_worker(fail_on=3)
     worker.engrave(_relief_document([_posterised(5)], relief_slices=4, slice_height_mm=0.03), "test")
-    lift = worker.device.driver.transport.uploads[-1][64:].decode()
-    assert lift == "G90\nG21\nM3020 S0.06\nM5 S0\nM2\n", "two slices went down 0.03 mm each"
-    assert any("2 of 4 slices" in warning and "0.06" in warning for warning in warnings)
+    assert len(_sent(worker)) == 2 and not any("M3020" in text for text in _sent(worker)), "no lift"
+    assert any("2 of 4 slices" in warning and "0.06 mm below" in warning for warning in worker.warnings)
+    assert worker.resumes == [3]
+
+
+def test_a_relief_aborted_from_the_panel_brings_the_head_back_up(app):
+    worker = _relief_worker(abort_on=2)
+    worker.engrave(_relief_document([_posterised(5)], relief_slices=4, slice_height_mm=0.03), "test")
+    assert _sent(worker)[-1] == "G90\nG21\nM3020 S0.03\nM5 S0\nM2\n", "one slice went down 0.03 mm"
+    assert any("1 of 4 slices" in warning and "brought back up 0.03" in warning for warning in worker.warnings)
+    assert worker.resumes == [1], "the head is back at the top: a new run starts at the top"
+
+
+def test_a_relief_carries_on_from_the_slice_it_stopped_at(app):
+    """Only the slices left go, and the last still lifts the head by every slice, since it starts that far
+    down. A flat layer burnt before the relief layer burnt the first time, so it is skipped."""
+    worker = _relief_worker()
+    worker.failed.connect(lambda message: pytest.fail(message))
+    document = _relief_document([_posterised(5)], relief_slices=4, slice_height_mm=0.03)
+    flat = PathObject(path=Path.rect(0, 0, 5, 5), fill=True, transform=Transform.translate(20, 20))
+    document.layers.insert(0, Layer(name="flat", objects=[flat]))
+    worker.engrave(document, "test", 3)
+    sent = _sent(worker)
+    assert len(sent) == 2, "slices 3 and 4 only, and not the flat layer"
+    assert sent[0].endswith("M3021 S0.03\nM5 S0\n") and sent[1].endswith("M3020 S0.09\nM5 S0\nM2\n")
+    assert worker.resumes == [1]
+
+
+def test_a_relief_carried_on_that_stops_again_counts_every_slice_done(app):
+    worker = _relief_worker(fail_on=2)
+    worker.engrave(_relief_document([_posterised(5)], relief_slices=4, slice_height_mm=0.03), "test", 2)
+    assert any("2 of 4 slices" in warning and "0.06 mm below" in warning for warning in worker.warnings)
+    assert worker.resumes == [3]
+
+
+def test_a_start_slice_past_the_last_is_refused_before_anything_burns(app):
+    worker = _relief_worker()
+    failures = []
+    worker.failed.connect(failures.append)
+    worker.engrave(_relief_document([_posterised(5)], relief_slices=4), "test", 5)
+    assert _sent(worker) == [] and failures == ["relief has 4 slices: it cannot start at slice 5"]
 
 
 def test_a_machine_without_relief_refuses_the_whole_job_before_anything_burns(app):

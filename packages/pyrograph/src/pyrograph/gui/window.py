@@ -325,6 +325,7 @@ class MainWindow(QMainWindow):
     def _changed(self) -> None:
         self.canvas.rebuild()
         self.layers.reload()
+        self.device.document_changed()
         self._refresh()
 
     def _refresh(self) -> None:

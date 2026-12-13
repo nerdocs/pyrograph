@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -133,6 +134,9 @@ class DeviceWorker(QObject):
     be a failure; a failure reported quietly would be a lie."""
 
     busy = Signal(bool)
+    resume_slice = Signal(int)
+    """Sent as every engraving ends: the relief slice to start from next time, counting from 1. Above 1 after
+    a relief layer stopped partway on a fault, with the head left down where that slice burns; 1 otherwise."""
     framing = Signal(bool)
     """The device started or stopped tracing the outline."""
 
@@ -151,6 +155,10 @@ class DeviceWorker(QObject):
         self._timer: QTimer | None = None
         self._busy = False
         self._stop = False
+        self._aborted = False
+        """The running job was aborted from the panel, rather than stopped by a fault."""
+        self._resume_at = 1
+        """What :attr:`resume_slice` will say once the running job ends."""
         self._framing = False
         self._watchdog = None
         """Stops the engraver if this program dies while connected over USB (:mod:`laserpecker.watchdog`)."""
@@ -349,15 +357,27 @@ class DeviceWorker(QObject):
             self._framing = framing
             self.framing.emit(framing)
 
-    @Slot(object, str)
-    def engrave(self, document: Document, name: str) -> None:
+    @Slot(object, str, int)
+    def engrave(self, document: Document, name: str, start_slice: int = 1) -> None:
         """Rasterise every visible layer and burn it, one layer after another.
 
         ``document`` is the caller's private copy, so building the rasters here — which takes seconds on a
         large image — does not block the window either.
+
+        ``start_slice`` above 1 carries on a relief job that stopped partway: the first visible relief layer
+        starts at that slice (counting from 1), with the head taken to be where the stop left it, and the
+        layers burnt before it are skipped, since they burnt the first time.
         """
         if self.device is None or self._busy:
             return
+        resume_layer = None
+        if start_slice > 1:
+            resume_layer = next(
+                (index for index, layer in enumerate(document.layers) if layer.visible and is_relief(layer)), None
+            )
+            if resume_layer is None:
+                self.failed.emit(f"Not engraving: there is no relief layer to start at slice {start_slice}")
+                return
         problem = (
             self.device.profile.outside(document.bounds())
             or self._off_bed_when_aligned(document)
@@ -368,11 +388,12 @@ class DeviceWorker(QObject):
             return
         for note in self.device.profile.experimental(document):
             self.warned.emit(note)
-        self._busy, self._stop = True, False
+        self._busy, self._stop, self._aborted = True, False, False
+        self._resume_at = 1
         self.busy.emit(True)
         try:
             for index, layer in enumerate(document.layers):
-                if not layer.visible or self._stop:
+                if not layer.visible or self._stop or (resume_layer is not None and index < resume_layer):
                     continue
                 blocked = self._blocked()
                 if blocked:
@@ -382,7 +403,7 @@ class DeviceWorker(QObject):
                 layer.params.dpi = self.device.profile.nearest_dpi(layer.params.dpi)
                 self.progress.emit(f"preparing {layer.name}", 0)
                 if is_relief(layer):
-                    self._engrave_relief(document, index, name)
+                    self._engrave_relief(document, index, name, start_slice if index == resume_layer else 1)
                     continue
                 job = self._build_job(document, index)
                 if job is None:
@@ -410,28 +431,40 @@ class DeviceWorker(QObject):
             self.failed.emit(str(error))
         finally:
             self._busy = False
+            self.resume_slice.emit(self._resume_at)
             self.busy.emit(False)
             self.progress.emit("", 0)
 
-    def _engrave_relief(self, document: Document, index: int, name: str) -> None:
+    def _engrave_relief(self, document: Document, index: int, name: str, start_slice: int = 1) -> None:
         """Burn a relief layer slice by slice (:mod:`pyrograph.relief`): each one uploaded, started and
         waited for, the way Design Space does it, so the panel can say which slice is burning.
 
         Each slice's file ends by moving the head down a slice height, and the last brings it back up. A
-        job that stops in between — stopped from the panel, refused, failed — would leave the head that
-        far down, and the next job would burn out of focus. So it is lifted back here, by the slices that
-        finished; the one that was interrupted is assumed not to have reached its move.
+        job that stops in between leaves the head down by the slices that finished; the one that was
+        interrupted is assumed not to have reached its move.
+
+        Aborted from the panel, the job is given up, so the head is lifted back here. Stopped by anything
+        else — an upload the device didn't take, a refusal, the guard — it is left where it is, which is
+        where the next slice burns, and :attr:`resume_slice` says which slice that is: engraving again from
+        there carries on. Lifting it instead would leave that to be undone by hand before carrying on.
+
+        ``start_slice`` (from 1) carries on such a job, with the head where it was left.
         """
         layer = document.layers[index]
         job = build_relief_job(document, index)
         if job is None:
             return
+        if start_slice > job.count:
+            raise ValueError(
+                f"{layer.name} has {job.count} slice{'s' if job.count != 1 else ''}: it cannot start at slice "
+                f"{start_slice}"
+            )
         dx, dy = self.laser_offsets.get(layer.params.laser_nm, (0.0, 0.0))
         if dx or dy:
             job = job.shifted(-dx, -dy)
-        done = 0
+        done = start_slice - 1
         try:
-            for slice_index in range(job.count):
+            for slice_index in range(done, job.count):
                 if self._stop:
                     break
                 blocked = self._blocked()
@@ -451,20 +484,30 @@ class DeviceWorker(QObject):
                     break
                 done = slice_index + 1
         finally:
-            lowered = job.lowered_mm(done)
-            if lowered:
-                try:
-                    self.device.lift(lowered, job.bounds)
-                    self.warned.emit(
-                        f"{layer.name}: stopped after {done} of {job.count} slices; the head was brought back "
-                        f"up {lowered:g} mm"
-                    )
-                except Exception as error:
-                    self.failed.emit(
-                        f"{layer.name}: stopped after {done} of {job.count} slices, and the head could not be "
-                        f"brought back up ({error}). It is {lowered:g} mm below where it started: raise it "
-                        "before the next job"
-                    )
+            if done < job.count:
+                self._stopped_partway(layer.name, job, done)
+
+    def _stopped_partway(self, layer_name: str, job, done: int) -> None:
+        """Say where a relief job that stopped after ``done`` slices left the head, and lift it if the job
+        was aborted (:meth:`_engrave_relief` says why only then)."""
+        stopped = f"{layer_name}: stopped after {done} of {job.count} slices"
+        lowered = job.lowered_mm(done)
+        if self._aborted:
+            if not lowered:
+                return
+            try:
+                self.device.lift(lowered, job.bounds)
+                self.warned.emit(f"{stopped}; the head was brought back up {lowered:g} mm")
+                return
+            except Exception as error:
+                stopped += f", and the head could not be brought back up ({error})"
+        self._resume_at = done + 1
+        where = f"The head is {lowered:g} mm below where it started, " if lowered else "The head didn't move, "
+        self.warned.emit(
+            f"{stopped}. {where}ready for slice {done + 1}: Engrave again to carry on from there, as the panel "
+            "is now set to. To start over instead, set it back to 1"
+            + (", and raise the head first." if lowered else ".")
+        )
 
     def _off_bed_when_aligned(self, document: Document) -> str:
         """Why a layer would leave the bed once shifted by its laser's alignment offset, or empty if none does.
@@ -538,7 +581,7 @@ class DeviceWorker(QObject):
 
     @Slot()
     def abort(self) -> None:
-        self._stop = True
+        self._stop = self._aborted = True
         if self.device is not None:
             self.device.abort()
 
@@ -572,7 +615,7 @@ class DevicePanel(QWidget):
     scan_requested = Signal()
     frame_requested = Signal(object, int)
     stop_frame_requested = Signal()
-    engrave_requested = Signal(object, str)
+    engrave_requested = Signal(object, str, int)
     pause_requested = Signal(bool)
     abort_requested = Signal()
 
@@ -641,6 +684,23 @@ class DevicePanel(QWidget):
         self.stop_button = QPushButton("Stop", clicked=self.stop_frame)
         self.stop_button.setToolTip("Stop tracing")
         self.engrave_button = QPushButton("Engrave", clicked=self.engrave)
+        # Which slice a relief layer starts at: a setting of this run, not of the layer, so that it can't be
+        # saved with the document and quietly leave out the top of the next job.
+        self.start_slice = QSpinBox(minimum=1, maximum=1)
+        self.start_slice.setToolTip(
+            "Start the relief layer at this slice, to carry on a job that stopped partway. The head must be "
+            "where that slice burns, as the stop left it; layers burnt before the relief layer are skipped. "
+            "Set by itself after a stop, and back to 1 once a job finishes"
+        )
+        self.start_slice.valueChanged.connect(self._start_slice_changed)
+        self._start_slice_row = QWidget()
+        start_slice_row = QHBoxLayout(self._start_slice_row)
+        start_slice_row.setContentsMargins(0, 0, 0, 0)
+        start_slice_row.addWidget(QLabel("Relief from slice"))
+        start_slice_row.addWidget(self.start_slice, 1)
+        self._start_slice_row.hide()
+        self._relief_shown = False
+        """Whether the document has a visible relief layer, so the start slice applies."""
         self.pause_button = QPushButton("Pause", checkable=True)
         self.pause_button.toggled.connect(self.pause_requested)
         self.abort_button = QPushButton("Abort")
@@ -685,6 +745,7 @@ class DevicePanel(QWidget):
         framing.addWidget(self.frame_button)
         framing.addWidget(self.stop_button)
         job.addLayout(framing)
+        job.addWidget(self._start_slice_row)
         job.addWidget(self.engrave_button)
         buttons = QHBoxLayout()
         buttons.addWidget(self.pause_button)
@@ -729,6 +790,7 @@ class DevicePanel(QWidget):
         self.worker.failed.connect(self._show_error)
         self.worker.warned.connect(self._show_warning)
         self.worker.busy.connect(self._set_busy)
+        self.worker.resume_slice.connect(self._resume_slice)
         self.worker.framing.connect(self._set_framing)
         self.worker.found.connect(self._found)
         self.worker.free_mode_found.connect(self._offer_safe_mode)
@@ -744,7 +806,20 @@ class DevicePanel(QWidget):
         self.watcher.start()
 
     def set_document(self, document: Document) -> None:
+        """Engrave ``document`` from now on: another document, so a start slice set for the last one goes."""
         self._document = document
+        self.start_slice.setValue(1)
+        self.document_changed()
+
+    def document_changed(self) -> None:
+        """Offer the start slice while the document has a visible relief layer, up to its slice count."""
+        layers = self._document.layers if self._document else []
+        relief = next((layer for layer in layers if layer.visible and is_relief(layer)), None)
+        self._relief_shown = relief is not None
+        self._start_slice_row.setVisible(self._relief_shown)
+        if relief is not None:
+            self.start_slice.setMaximum(max(relief.params.relief_slices, self.start_slice.value()))
+        self._start_slice_changed()
 
     @property
     def busy(self) -> bool:
@@ -900,7 +975,21 @@ class DevicePanel(QWidget):
             QMessageBox.information(self, "Engrave", "Nothing to engrave — the document is empty.")
             return
         # The worker gets its own copy: it rasterises on its thread while the document stays editable.
-        self.engrave_requested.emit(copy.deepcopy(self._document), "pyrograph")
+        self.engrave_requested.emit(copy.deepcopy(self._document), "pyrograph", self._start_at())
+
+    def _start_at(self) -> int:
+        return self.start_slice.value() if self._relief_shown else 1
+
+    def _start_slice_changed(self, *_) -> None:
+        """Name the start slice on the button too, so a run that leaves out the top slices can't look like
+        an ordinary one."""
+        start = self._start_at()
+        self.engrave_button.setText(f"Engrave from slice {start}" if start > 1 else "Engrave")
+
+    def _resume_slice(self, start: int) -> None:
+        """The worker's word on where the next run starts, as a job ends (:attr:`DeviceWorker.resume_slice`)."""
+        self.start_slice.setMaximum(max(self.start_slice.maximum(), start))
+        self.start_slice.setValue(start)
 
     # ------------------------------------------------------------------ worker replies
 

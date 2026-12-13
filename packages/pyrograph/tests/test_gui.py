@@ -117,7 +117,7 @@ def test_engraving_runs_against_the_mock_device(app, window):
     panel.open_requested.emit("laserpecker", "mock", "")
     assert _pump(app, lambda: panel._connected), "the mock device never connected"
 
-    panel.engrave_requested.emit(window.document, "test")
+    panel.engrave_requested.emit(window.document, "test", 1)
     assert _pump(app, lambda: panel._busy), "the job never started"
     # Wait for the panel, not for the worker's own flag: the two are a queued signal apart, and what is
     # being asserted below is what the panel shows.
@@ -2040,6 +2040,31 @@ def test_a_relief_layer_on_a_machine_without_a_lift_can_be_switched_back(window)
     window.apply(SetLayerParams(0, replace(window.document.layers[0].params, burn_as="relief")))
     assert window.layers._form.isRowVisible(window.layers.burn_as)
     assert window.layers.mode.text() == "Relief: the LaserPecker 2 cannot engrave in relief"
+
+
+def test_the_relief_start_slice_is_offered_with_a_relief_layer_and_set_after_a_stop(window):
+    """Shown only for a relief layer; a stop fills it in, the button names it, and Engrave sends it. A
+    document opened afterwards starts at the top again."""
+    from dataclasses import replace
+
+    panel = window.device
+    assert panel._start_slice_row.isHidden(), "nothing to start partway with no relief layer"
+    window.apply(SetLayerParams(0, replace(window.document.layers[0].params, burn_as="relief", relief_slices=8)))
+    assert not panel._start_slice_row.isHidden() and panel.start_slice.maximum() == 8
+
+    panel._resume_slice(4)
+    assert panel.start_slice.value() == 4 and panel.engrave_button.text() == "Engrave from slice 4"
+    sent = []
+    panel.engrave_requested.disconnect()
+    panel.engrave_requested.connect(lambda _document, _name, start: sent.append(start))
+    panel.engrave()
+    assert sent == [4]
+
+    panel._resume_slice(1)
+    assert panel.engrave_button.text() == "Engrave", "a finished job starts the next at the top"
+    panel._resume_slice(4)
+    window._set_document(Document(), None)
+    assert panel.start_slice.value() == 1 and panel._start_slice_row.isHidden()
 
 
 def test_a_greyscale_image_is_drawn_as_its_greys_and_on_a_relief_layer_as_its_depths(window):

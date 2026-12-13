@@ -243,10 +243,19 @@ black in as many steps as there are slices.
 Engraving sends one slice at a time, the largest first, as Design Space does: its lines as a G-code file
 ending with `M3021` (down a slice height), started and waited for, then the next; the last slice ends
 with `M3020`, back up by everything. At slice height 0 neither is written. The progress bar says which
-slice is burning. If the job stops in between, stopped from the panel or failed, the head is brought back
-up by the slices that finished, with a file holding only the `M3020`, and the panel says so; if even that
-fails, it says how far down the head is. Only a machine with G-code files and a lift (the LP5) can do this;
-the command line refuses relief layers.
+slice is burning. Only a machine with G-code files and a lift (the LP5) can do this; the command line
+refuses relief layers.
+
+If the job stops in between, the head is down by the slices that finished. Aborted from the panel, the job
+is given up: the head is brought back up with a file holding only the `M3020`, and the panel says so (or,
+if even that fails, how far down the head is). Stopped by anything else (an upload the device didn't
+take, a refusal, the guard opening), the head is left where it is, which is where the next slice burns,
+and the panel says which slice that is. While the document has a visible relief layer, the Job box offers
+*Relief from slice* above Engrave: a stop like that sets it to the next slice, and Engrave (named *Engrave
+from slice N* while it is above 1) carries on from there, skipping the layers burnt before the relief layer.
+It goes back to 1 once a job finishes, or another document is opened. It belongs to the run, not the layer,
+so it is never saved. Starting at slice N takes the head to be N − 1 slices down, as the stop left it; the
+last slice's `M3020` then brings it back to where the job first started.
 
 ## The layer list
 

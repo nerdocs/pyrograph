@@ -105,7 +105,9 @@
   (0.01 mm steps, or 0 to keep the head still, which also allows passes), scan angle step (45°); resolution is
   the line spacing. Slices go largest first, each a G-code file ending with the lift's move (`M3021` down,
   `M3020` back up after the last), burnt one after another with the slice shown in the progress bar. A job
-  stopped partway lifts the head back up. The canvas draws a relief layer's images as the depths they will be
+  aborted partway lifts the head back up. One stopped by a fault (an upload the device didn't acknowledge, a
+  refusal, the guard) leaves the head where the next slice burns, and *Relief from slice* by the Engrave
+  button, filled in by the stop, carries on from there. The canvas draws a relief layer's images as the depths they will be
   cut to. Burnt on an LP5 on plywood: 8 slices, each square cut by its slices, 45° between slices, the head
   down per slice and back up at the end.
 - A job asking for something the machine can't do is refused before anything burns, from the window and
