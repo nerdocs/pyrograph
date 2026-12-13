@@ -9,7 +9,7 @@ import struct
 import pytest
 from ezcad2 import protocol as lmc
 
-from pyrograph.devices import DeviceState, GalvoAdapter
+from pyrograph.devices import DeviceState, Frame, FrameShape, GalvoAdapter
 from pyrograph.document import Document, Layer, LineTo, MoveTo, Path, PathObject, Point, Rect
 from pyrograph.job import build_raster_job, build_vector_job
 
@@ -124,13 +124,25 @@ def test_pause_is_visible_in_the_state(device):
 
 
 def test_framing_traces_the_box_and_stops(device):
-    device.frame(Rect(10, 10, 20, 20))
+    device.frame(Frame(Rect(10, 10, 20, 20)))
     try:
         assert device.driver._light_thread is not None
     finally:
         device.stop_frame()
 
     assert device.driver._light_thread is None
+
+
+@pytest.mark.parametrize("shape", list(FrameShape))
+def test_framing_traces_each_shape_about_the_field_centre(device, monkeypatch, shape):
+    traced = []
+    monkeypatch.setattr(device.driver, "light", traced.extend)
+    device.frame(Frame(Rect(10, 10, 20, 20), shape))
+
+    (line,) = traced
+    distances = {round((x * x + y * y) ** 0.5, 6) for x, y in line}
+    expected = {FrameShape.BOX: {round(200**0.5, 6)}, FrameShape.CENTRE: {0.0}, FrameShape.CIRCLE: {10.0}}
+    assert distances == expected[shape], "the job is centred on the field, so the frame is too"
 
 
 def test_the_cli_reads_the_lens_scale_from_a_correction_file(tmp_path, monkeypatch, capsys):

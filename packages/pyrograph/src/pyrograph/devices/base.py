@@ -13,11 +13,12 @@ reads like one. Adding a second kind of machine should mean writing an adapter, 
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol
 
-from ..document import Point, Rect
+from ..document import Document, Point, Rect
 from ..job import RasterJob, has_greys, is_relief, wants_raster
 
 
@@ -65,6 +66,65 @@ class DeviceStatus:
     (measured: 0→88 %, then 4→92 %, then 10→98 % over three). ``None`` where the machine does not say, or
     nothing is running. A caller must still check it against the job's own pass count: right after a
     start the LP5 repeats the previous job's numbers once."""
+
+
+class FrameShape(Enum):
+    """What a frame traces on the work, given the bounding box of what will burn.
+
+    The box is the default and what every machine can do. The other two are for lining up round work —
+    a coin, a token — where a box's corners hang off the piece: the centre is LDS' "Center point" mode, a
+    dot on the box's centre; the circle is the largest one inside the box, which sits on the rim of a
+    round piece of the box's width."""
+
+    BOX = "box"
+    CENTRE = "centre"
+    CIRCLE = "circle"
+
+
+CENTRE_DOT_MM = 0.1
+"""The side of the square a LaserPecker traces for a dot: LDS' centre preview is a 0.1 mm rectangle."""
+
+
+def frame_points(bounds: Rect, shape: FrameShape, segments: int = 72) -> list[Point]:
+    """The points ``shape`` passes through on ``bounds``, in order: the closed box, the single centre, or
+    ``segments`` points round the inscribed circle, closed, starting at the top and going clockwise on
+    screen."""
+    cx, cy = bounds.x + bounds.width / 2, bounds.y + bounds.height / 2
+    if shape is FrameShape.CENTRE:
+        return [Point(cx, cy)]
+    if shape is FrameShape.CIRCLE:
+        radius = min(bounds.width, bounds.height) / 2
+        angles = [2 * math.pi * i / segments for i in range(segments)]
+        points = [Point(cx + radius * math.sin(a), cy - radius * math.cos(a)) for a in angles]
+        return points + points[:1]
+    right, bottom = bounds.x + bounds.width, bounds.y + bounds.height
+    return [
+        Point(bounds.x, bounds.y),
+        Point(right, bounds.y),
+        Point(right, bottom),
+        Point(bounds.x, bottom),
+        Point(bounds.x, bounds.y),
+    ]
+
+
+@dataclass(frozen=True)
+class Frame:
+    """What Frame traces: a :class:`FrameShape` on the bounding box of everything that will burn. Built from
+    the document as it is when Frame is pressed (:meth:`of`), so the machine is given lines, not a document
+    to read."""
+
+    bounds: Rect
+    shape: FrameShape = FrameShape.BOX
+
+    @classmethod
+    def of(cls, document: Document, shape: FrameShape = FrameShape.BOX) -> Frame | None:
+        """The frame of ``shape`` on ``document``'s visible objects, or ``None`` if there are none."""
+        bounds = document.bounds()
+        return None if bounds is None else cls(bounds, shape)
+
+    def lines(self, segments: int = 72) -> list[list[Point]]:
+        """The polylines the frame traces, in device millimetres (:func:`frame_points`)."""
+        return [frame_points(self.bounds, self.shape, segments)]
 
 
 @dataclass(frozen=True)
@@ -128,6 +188,9 @@ class DeviceProfile:
 
     rotary: bool = False
     autofocus: bool = False
+
+    frame_shapes: tuple[FrameShape, ...] = (FrameShape.BOX,)
+    """The shapes :meth:`LaserDevice.frame` can trace on this machine. The box always."""
 
     depth_speeds: tuple[float, ...] = ()
     """The speed in mm/s each depth stands for on a vector job when no speed is set (index = depth − 1), the
@@ -246,6 +309,21 @@ class DeviceProfile:
         )
         return all(self.in_safe_zone(corner) for corner in corners)
 
+    def cannot_frame(self, frame: Frame) -> str:
+        """Why ``frame`` can't be traced on this machine, or empty if it can: a shape it can't trace
+        (:attr:`frame_shapes`), or a frame that leaves the bed. That is refused as Engrave refuses it: it would
+        show where nothing can burn, and an LP5 can't even encode a traced file there."""
+        if frame.shape not in self.frame_shapes:
+            return f"the {self.name} has no {frame.shape.value} frame"
+        return self.outside(frame.bounds)
+
+    def frame_in_safe_zone(self, frame: Frame) -> bool:
+        """Whether ``frame`` stays in the safe zone. For the box that is LDS' check, its four corners; for the
+        other shapes every point they trace."""
+        if frame.shape is FrameShape.BOX:
+            return self.box_in_safe_zone(frame.bounds)
+        return all(self.in_safe_zone(point) for line in frame.lines() for point in line)
+
     def nearest_dpi(self, dpi: float) -> float:
         """The supported resolution closest to ``dpi`` — a layer may ask for anything.
 
@@ -293,8 +371,12 @@ class LaserDevice(Protocol):
 
     def status(self) -> DeviceStatus: ...
 
-    def frame(self, bounds: Rect, power: int = 1) -> None:
-        """Trace a bounding box with the laser at low power, so the workpiece can be aligned.
+    def frame(self, frame: Frame, power: int = 1) -> str:
+        """Trace ``frame`` with the laser at low power, so the workpiece can be aligned.
+
+        A frame the machine can't trace (:meth:`DeviceProfile.cannot_frame`) raises :class:`ValueError`
+        before anything is sent. Returns a note for the user where the frame was traced differently from
+        what was asked (empty otherwise).
 
         Returns as soon as the device has been told to start. Tracing then repeats until
         :meth:`stop_frame` ends it — the point is to leave the outline visible while the workpiece is

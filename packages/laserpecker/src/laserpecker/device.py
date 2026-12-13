@@ -144,6 +144,15 @@ class LaserPecker:
         self.write_settings(settings)
         return self.settings()
 
+    def set_outline_preview(self, on: bool) -> dict[str, int]:
+        """Switch "Outline Preview" (``g_view``, inverted: 0 is on), leaving every other setting as the device
+        reports it. With it on, a previewed file is traced as drawn rather than as its box. Returns what the
+        device reports afterwards."""
+        settings = self.settings()
+        settings["g_view"] = 0 if on else 1
+        self.write_settings(settings)
+        return self.settings()
+
     def file_ids(self) -> list[int]:
         return p.parse_file_ids(self.request(p.query(p.Query.FILE_IDS)))
 
@@ -163,6 +172,40 @@ class LaserPecker:
     ) -> None:
         """Trace the bounding box so the workpiece can be aligned."""
         self.send(p.preview_rect(x_mm, y_mm, w_mm, h_mm, power))
+
+    def preview_rects(self, rects: list[tuple[float, float, float, float]], power: int = 1) -> None:
+        """Trace several ``(x, y, w, h)`` rectangles at once (LDS' multi-range preview); see
+        :attr:`Model.multi_preview <laserpecker.models.Model.multi_preview>` for which models take it."""
+        self.send(p.preview_rects(rects, power))
+
+    def preview_path(self, polylines: list[list[tuple[float, float]]], power: int = 1, name: str = "") -> int:
+        """Trace ``polylines`` (device millimetres) as solid lines with the preview light, until stopped.
+
+        Uploads them as a path file (``0x30``), the way LDS' unused vector preview does, then previews that
+        file (``0x02`` state 1). Only traced as drawn while the "Outline Preview" setting is on (``g_view``
+        0); see :func:`~laserpecker.protocol.preview_file`. Returns the file ID.
+        """
+        xs = [x for line in polylines for x, _ in line]
+        ys = [y for line in polylines for _, y in line]
+        # The box in 0.1 mm, as LDS' getBound(…, 10) rounds it; the points are measured from its corner.
+        nx, ny = max(0, math.floor(min(xs) * 10)), max(0, math.floor(min(ys) * 10))
+        width, height = math.ceil(max(xs) * 10) - nx, math.ceil(max(ys) * 10) - ny
+        origin_x, origin_y = nx / 10, ny / 10
+        payload = p.path_payload([[(x - origin_x, y - origin_y) for x, y in line] for line in polylines])
+        file_id = p.file_id_for_path(payload, nx, ny, width, height)
+        header = p.path_header(
+            file_id=file_id,
+            width=width,
+            height=height,
+            nx=nx,
+            ny=ny,
+            dpi=254,
+            polylines=len(polylines),
+            name=name,
+        )
+        self._upload(header, payload)
+        self.send(p.preview_file(file_id, power))
+        return file_id
 
     def preview_stop(self) -> bytes:
         return self.request(p.preview_stop())

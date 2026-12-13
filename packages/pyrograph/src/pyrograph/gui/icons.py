@@ -94,6 +94,31 @@ def _barcode(painter: QPainter) -> None:
         painter.fillRect(QRectF(x, 5, width, 14), colour)
 
 
+def _dashed(painter: QPainter) -> QPen:
+    pen = _pen(painter, 1.4)
+    pen.setDashPattern([2.5, 2])
+    painter.setPen(pen)
+    return pen
+
+
+def _frame_box(painter: QPainter) -> None:
+    _dashed(painter)
+    painter.drawRect(QRectF(4.5, 4.5, 15, 15))
+
+
+def _frame_centre(painter: QPainter) -> None:
+    _dashed(painter)
+    painter.drawRect(QRectF(4.5, 4.5, 15, 15))
+    painter.setBrush(painter.pen().color())
+    _pen(painter)
+    painter.drawEllipse(QPointF(12, 12), 2, 2)
+
+
+def _frame_circle(painter: QPainter) -> None:
+    _dashed(painter)
+    painter.drawEllipse(QRectF(4.5, 4.5, 15, 15))
+
+
 _DRAW = {
     "select": _arrow,
     "pan": _hand,
@@ -105,6 +130,10 @@ _DRAW = {
     "text": _text,
     "qr": _qr,
     "barcode": _barcode,
+    # What a frame traces (``FrameShape``), for the frame-shape menu.
+    "frame-box": _frame_box,
+    "frame-centre": _frame_centre,
+    "frame-circle": _frame_circle,
 }
 
 

@@ -42,13 +42,13 @@
 - `MockTransport` answers only what the driver asks for; it is no firmware simulator.
 - Only LP2 and LP5 device data is present (`laserpecker.models`); LP3, LP4 and the rest of LDS' device table
   are not filled in.
-- **Decode LDS' `0x30` point files and test them on an LP5 one day.** It is what LDS sends both an LP5 and an
-  LP2 (firmware 3.14+, `data_format_30`) for vectors; LDS' encoder is `svg_to_points_wasm` in the same
-  WebAssembly module as `svg2gcode`, so it can be run on test drawings, and both firmwares hold the
-  decoder. It would give the LP2 vectors too (its firmware has no G-code). The LP5 keeps `0x20` as default.
+- **Burn vector layers from `0x30` path files.** The format is decoded (`protocol.path_payload`, the same
+  bytes as LDS' `svg_to_points_wasm`) and the LP5 traces such a file as a frame; burning one is untried. It
+  is what LDS sends both an LP5 and an LP2 (firmware 3.14+, `data_format_30`) for vectors, and would give
+  the LP2 vectors too (its firmware has no G-code). The LP5 keeps `0x20` as default.
 - LP5 vector jobs go as G-code files (`0x20`), verified on the machine (2026-12-05). LDS itself sends
-  vectors to an LP5 as `0x30` point files (WebAssembly `svg_to_points_wasm`, undecoded) and uses `0x20`
-  for relief and metal cutting; `0x20` is the readable one. Not yet tried: the IR laser on a vector job,
+  vectors to an LP5 as `0x30` point files (WebAssembly `svg_to_points_wasm`, decoded since) and uses `0x20`
+  for relief and metal cutting. Not yet tried: the IR laser on a vector job,
   hatched fills on the machine, large files.
 - The file-ID query lists no files on an LP5, before or after an acknowledged upload; on the LP2 it lists
   them. Either the LP5 answers it differently or keeps no files.
@@ -76,7 +76,13 @@
 - **LP5 safe zone: the shape is LDS', unverified.** The canvas draws LDS' rounded rectangle and framing
   outside it gives LDS' note, nothing more. Whether its corner curves keep the beam on the bed is still to
   test (an LDS outline burn, laserpecker-lp5 `docs/test-plan.md`); a tighter shape or a refusal before
-  engraving may follow from that. Only the frame's four corners are checked, as in LDS.
+  engraving may follow from that. Only the frame's four corners are checked, as in LDS (the centre and
+  circle frames check the points they trace).
+- **Circle frames leave files on the LP5.** Each one uploads a path file (a new ID whenever the circle
+  moves or changes size); the device's file list holds 400 and nothing deletes them yet. The delete
+  command (`0x05` state 6) is untested.
+- **An outline frame** — tracing the job's own vector outlines, images as their boxes, as LDS' vector
+  preview does — is now a path file away on the LP5 and a polyline away on the galvo.
 - **No spooler.** `LaserDevice.run()` blocks until the job is handed over and the caller polls
   `status()`. A queue with priorities (`docs/architecture.md`) is only worth building once the GUI
   needs to stay responsive.

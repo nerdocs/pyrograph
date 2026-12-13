@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Frame shapes: a small menu beside *Frame* chooses what it traces on the bounding box — the box (still the
+  default, and not remembered between runs), its centre point (LDS' "Center point", a 0.1 mm dot), or the
+  largest circle inside it, for lining up coins and other round work. The galvo draws all three with its
+  pointer; on a LaserPecker the box and centre go as rectangle previews. The LP5 draws the circle as a
+  solid line, uploaded as a path file (`0x30`) and previewed (`0x02` state 1), as LDS' own vector preview
+  does. That needs the engraver's Outline Preview setting on, so a circle frame switches it on if it is
+  off and says so. The LP2 has no circle. The CLI's `frame` takes `--shape box|centre|circle`. A frame
+  that leaves the bed is refused, in the window and on the command line, as Engrave refuses it.
+- LaserPecker driver: path files (`0x30`), byte-identical to LDS' `svg_to_points_wasm`
+  (`protocol.path_payload`, `path_header`), file preview (`preview_file`, `LaserPecker.preview_path`),
+  `LaserPecker.set_outline_preview`, and the multi-rectangle preview (`preview_rects`, traced on an LP5 but
+  not used by the application).
 - LaserPecker driver: an upload waits for the device's file acknowledgement, skipping any other frame that
   arrives meanwhile instead of taking it for a refusal. A failed upload now says whether nothing came back
   in 60 s or the device refused the file at its end (with its reply), and names any other frames received.

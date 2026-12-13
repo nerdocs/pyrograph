@@ -13,7 +13,7 @@ from ezcad2 import protocol as lmc
 
 from ..document import Point, Rect
 from ..job import VectorJob
-from .base import DeviceProfile, DeviceState, DeviceStatus
+from .base import DeviceProfile, DeviceState, DeviceStatus, Frame, FrameShape
 
 
 def profile_for(lens: Lens, name: str = "Galvo (EZCad2)") -> DeviceProfile:
@@ -29,6 +29,7 @@ def profile_for(lens: Lens, name: str = "Galvo (EZCad2)") -> DeviceProfile:
         rotary=False,
         autofocus=False,
         streams=True,  # the board marks while the list is still arriving
+        frame_shapes=tuple(FrameShape),  # the pointer follows any polyline
     )
 
 
@@ -82,17 +83,15 @@ class GalvoAdapter:
             return DeviceStatus(DeviceState.RUNNING, message="marking")
         return DeviceStatus(DeviceState.IDLE)
 
-    def frame(self, bounds: Rect, power: int = 1) -> None:
-        """Trace the bounding box with the red pointer. ``power`` is ignored — the pointer has none."""
-        centre = self._centre_of(bounds)
-        corners = [
-            Point(bounds.x, bounds.y),
-            Point(bounds.x + bounds.width, bounds.y),
-            Point(bounds.x + bounds.width, bounds.y + bounds.height),
-            Point(bounds.x, bounds.y + bounds.height),
-            Point(bounds.x, bounds.y),
-        ]
-        self.driver.light([self._to_field(corners, centre)])
+    def frame(self, frame: Frame, power: int = 1) -> str:
+        """Trace the box, its centre or its inscribed circle with the red pointer. The pointer goes wherever
+        it is sent, so every shape is drawn as it is. ``power`` is ignored — the pointer has none."""
+        problem = self.profile.cannot_frame(frame)
+        if problem:
+            raise ValueError(f"Not framing: {problem}")
+        centre = self._centre_of(frame.bounds)
+        self.driver.light([self._to_field(line, centre) for line in frame.lines()])
+        return ""
 
     def stop_frame(self) -> None:
         self.driver.stop_light()

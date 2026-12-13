@@ -5,6 +5,7 @@ See ``docs/protocol.md`` for the specification this implements.
 
 from __future__ import annotations
 
+import hashlib
 import struct
 from dataclasses import dataclass
 from enum import IntEnum
@@ -226,6 +227,52 @@ def preview_rect(
     )
 
 
+MAX_PREVIEW_RECTS = (MAX_DATA_LEN - 3) // 8
+"""How many rectangles one multi-rectangle preview can carry: 3 bytes of state, power and count, then 8 a
+rectangle. The firmware's own limit is not known."""
+
+
+def preview_rects(rects: list[tuple[float, float, float, float]], power: int = 1) -> bytes:
+    """Trace several ``(x, y, w, h)`` rectangles at once (``state`` 12), in millimetres.
+
+    LDS' "multi-range preview" (``multiRectanglePreviewCommand``), an experimental setting there, offered
+    on firmware with ``multi_preview`` in its setting config (the LP5's 800–899 among them). Its centre mode
+    sends each rectangle as a 0.1 mm square on an object's centre, so tiny rectangles are dots.
+    """
+    if not 0 < len(rects) <= MAX_PREVIEW_RECTS:
+        raise ProtocolError(f"a multi-rectangle preview takes 1 to {MAX_PREVIEW_RECTS} rectangles")
+    fields = [(PreviewState.MULTI_RECTANGLE, 1), (int(power), 1), (len(rects), 1)]
+    for x, y, w, h in rects:
+        fields += [(int(x * 10), 2), (int(y * 10), 2), (int(w * 10), 2), (int(h * 10), 2)]
+    return build_frame(Func.PREVIEW, fields)
+
+
+def preview_file(file_id: int, power: int = 1, mount: int = 1) -> bytes:
+    """Trace a stored file with the preview light (``state`` 1), repeating until a stop.
+
+    LDS' ``vectorPreviewCommand``: ``[1, file id (4), X (2), Y (2), custom, px, pwr, obj_d (2), mount]``.
+    The LP5's firmware (8.0.9, parser ``0x080175dc``) never reads X, Y, px or obj_d, so they go as 0 and 4:
+    the file's own header places it. ``power`` is the preview light's level, 0–10. ``mount`` 1 looks the ID
+    up in the device's file list, as print start does. A path file (``0x30``) or G-code file is traced as
+    drawn, but only while the machine's "Outline Preview" setting is on (``g_view`` 0); otherwise, and for
+    any other file, the firmware traces the file's bounding box.
+    """
+    return build_frame(
+        Func.PREVIEW,
+        [
+            (PreviewState.VECTOR, 1),
+            (file_id, 4),
+            (0, 2),
+            (0, 2),
+            (0, 1),
+            (4, 1),
+            (int(power), 1),
+            (0, 2),
+            (mount, 1),
+        ],
+    )
+
+
 def preview_stop() -> bytes:
     return preview_rect(0, 0, 0, 0, 0, 0, state=PreviewState.STOP, px=4)
 
@@ -364,6 +411,73 @@ def gcode_header(
     struct.pack_into(">H", h, 13, nx)
     struct.pack_into(">H", h, 15, ny)
     struct.pack_into(">H", h, 17, int(dpi))
+    encoded = header_name(name)
+    h[34 : 34 + len(encoded)] = encoded
+    return bytes(h)
+
+
+PATH_START = b"\x7f\xfe"
+"""Opens a polyline in a path file (``0x30``); a 2-byte point count follows."""
+
+PATH_END = b"\x7f\xfa"
+"""Closes a polyline in a path file."""
+
+
+def path_payload(polylines: list[list[tuple[float, float]]]) -> bytes:
+    """A path file's points (``0x30``), as LDS' ``svg_to_points_wasm`` writes them.
+
+    Each polyline is ``7F FE``, its point count (2 bytes), then each point as x, y (2 bytes each, big-endian)
+    in 0.01 mm from the file's origin (the header's ``nx``, ``ny``), and ``7F FA``. Decoded by running LDS'
+    encoder on test drawings. ``polylines`` are in millimetres from that origin, so none may be negative.
+    """
+    out = bytearray()
+    for line in polylines:
+        if not 0 < len(line) <= 0xFFFF:
+            raise ProtocolError("a path file polyline takes 1 to 65535 points")
+        out += PATH_START + struct.pack(">H", len(line))
+        for x, y in line:
+            px, py = round(x * 100), round(y * 100)
+            if not (0 <= px <= 0xFFFF and 0 <= py <= 0xFFFF):
+                raise ProtocolError(
+                    f"a path file point must lie 0 to 655.35 mm right of and below the file's origin, not at "
+                    f"({x:g}, {y:g}) mm — is the design off the bed?"
+                )
+            out += struct.pack(">HH", px, py)
+        out += PATH_END
+    return bytes(out)
+
+
+def file_id_for_path(payload: bytes, nx: int, ny: int, width: int, height: int) -> int:
+    """The file ID a path file uploads under, derived from its points and box like a raster's
+    (:func:`~laserpecker.imaging.file_id_for_raster` says why it must not come from the name)."""
+    digest = hashlib.md5(b"path" + struct.pack(">HHHH", nx, ny, width, height) + payload).digest()
+    return int.from_bytes(digest[:4], "big")
+
+
+def path_header(
+    file_id: int,
+    width: int,
+    height: int,
+    nx: int,
+    ny: int,
+    dpi: int,
+    polylines: int,
+    name: str = "",
+) -> bytes:
+    """The 64-byte header that precedes a path file (LDS ``genPathDataCommand``).
+
+    ``width``, ``height``, ``nx`` and ``ny`` are the bounding box in 0.1 mm, as LDS gives them for a vector
+    preview (``getBound(…, 10)``). ``polylines`` is LDS' ``dataLen``, the number of ``7F FE`` markers.
+    """
+    h = bytearray(64)
+    h[0] = DataTag.PATH
+    struct.pack_into(">H", h, 1, width)
+    struct.pack_into(">H", h, 3, height)
+    struct.pack_into(">I", h, 5, file_id)
+    struct.pack_into(">H", h, 11, nx)
+    struct.pack_into(">H", h, 13, ny)
+    struct.pack_into(">H", h, 16, int(dpi))
+    struct.pack_into(">I", h, 18, polylines)
     encoded = header_name(name)
     h[34 : 34 + len(encoded)] = encoded
     return bytes(h)
