@@ -51,7 +51,8 @@ No engraver? There is a mock device that only exists in memory — `--mock` on t
 ```bash
 uv run pyrograph import drawing.svg drawing.pyg
 uv run pyrograph --mock engrave drawing.pyg
-uv run pytest
+uv run pytest          # one worker per CPU, in parallel
+uv run pytest -n 0     # one process: for --pdb, or to see print output
 ```
 
 ## Status

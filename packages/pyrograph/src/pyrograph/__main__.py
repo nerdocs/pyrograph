@@ -13,7 +13,7 @@ import time
 
 from .devices import DeviceState, GalvoAdapter, LaserDevice, LaserPeckerDevice
 from .document import import_svg, load_pyg, save_pyg
-from .job import build_raster_job, build_vector_job
+from .job import build_raster_job, build_vector_job, is_relief
 
 
 def _open_device(args) -> LaserDevice:
@@ -113,7 +113,10 @@ def cmd_frame(args) -> int:
 def cmd_engrave(args) -> int:
     document = _load(args.file)
     device = _open_device(args)
-    problem = device.profile.outside(document.bounds())
+    problem = device.profile.outside(document.bounds()) or device.profile.cannot_engrave(document)
+    relief = [layer.name for layer in document.layers if layer.visible and is_relief(layer)]
+    if relief and not problem:
+        problem = f"relief layers ({', '.join(relief)}) are engraved from the window, not the command line"
     if problem:
         device.close()
         raise SystemExit(f"not engraving: {problem}")

@@ -78,8 +78,10 @@ class PathObject(DocumentObject):
 class ImageObject(DocumentObject):
     """A bitmap placed on a rectangle of ``width_mm`` × ``height_mm``.
 
-    ``data`` holds the *original* encoded image (PNG), byte for byte as it entered the document, so a
-    round trip through the file format is lossless.
+    ``data`` holds the *original* encoded image (PNG, JPEG, …), byte for byte as it entered the document, so
+    a round trip through the file format is lossless. Nothing processed is ever stored: what burns is derived
+    from this, the size, ``brightness``/``contrast`` and ``mode``, at the layer's resolution, whenever it is
+    needed (:func:`~pyrograph.job.render_image`).
 
     The two sizes are the rectangle *before* ``transform``, like every other object's local geometry. With
     the usual identity transform they are the size on the workpiece; an import that carries a scale in the
@@ -89,6 +91,30 @@ class ImageObject(DocumentObject):
     data: bytes = b""
     width_mm: float = 0.0
     height_mm: float = 0.0
+    brightness: float = 0.0
+    """Shifts the image lighter (+) or darker (−) before it becomes dots, −100…100."""
+
+    contrast: float = 0.0
+    """Stretches (+) or flattens (−) the image's tones around mid grey before it becomes dots, −100…100."""
+
+    mode: str = "dither"
+    """How the image's greys reach its layer: one of :data:`IMAGE_MODES`.
+
+    ``dither`` spreads dots to imitate the greys (Floyd–Steinberg), for photographs. ``threshold`` burns
+    every pixel darker than :attr:`threshold` and nothing else, for an image whose dots were already decided
+    elsewhere: a pre-dithered picture or crisp line art. It is resampled nearest-neighbour, so placed one
+    source pixel per dot (:func:`~pyrograph.document.bitmap.pixel_for_pixel`) it burns exactly as drawn.
+
+    ``greyscale`` keeps the greys, resampled nearest-neighbour so none is invented: for an image whose
+    levels were prepared elsewhere. On a relief layer it is a depth map (:attr:`LaserParams.burn_as`). On a
+    raster layer each dot would burn at its own power, which only a machine with
+    :attr:`~pyrograph.devices.DeviceProfile.grey_raster` can do.
+
+    How the layer burns is the layer's business, not the image's: every mode works on every kind of layer.
+    """
+
+    threshold: int = 128
+    """In ``threshold`` mode, pixels darker than this burn (0…255). Design Space's "Black" mode uses 128."""
 
     def local_path(self) -> Path:
         return Path.rect(0.0, 0.0, self.width_mm, self.height_mm)
@@ -100,6 +126,30 @@ class ImageObject(DocumentObject):
         from PIL import Image
 
         return Image.open(io.BytesIO(self.data))
+
+    def file_extension(self) -> str:
+        """The extension that matches ``data``'s own format, for the file it is stored in."""
+        return image_extension(self.data)
+
+
+IMAGE_MODES = ("dither", "threshold", "greyscale")
+"""The values :attr:`ImageObject.mode` can take."""
+
+
+_EXTENSIONS = {"PNG": "png", "JPEG": "jpg", "BMP": "bmp", "WEBP": "webp", "GIF": "gif", "TIFF": "tif"}
+
+
+def image_extension(data: bytes) -> str:
+    """The usual extension for encoded image ``data``; ``png`` for anything not recognised."""
+    import io
+
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            return _EXTENSIONS.get(image.format or "", "png")
+    except Exception:
+        return "png"
 
 
 SYNTHETIC_EM_PER_WEIGHT = 0.055 / 300

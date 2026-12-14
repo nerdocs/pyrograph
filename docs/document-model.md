@@ -10,8 +10,10 @@ what makes it testable without hardware — and what keeps a later GUI change fr
 * **Vectors stay paths.** Rasterising is a property of the job, not of the document.
 * **Laser parameters live on the layer**, as in LightBurn and the vendor software. An object inherits the
   settings of the layer it sits in; moving it to another layer is how you change how it burns.
-* **Objects store their source, never a derivative.** `ImageObject` keeps the original bitmap; the dither
-  result depends on DPI and target size and would degrade a little on every resize.
+* **Objects store their source, never a derivative.** `ImageObject` keeps the original bitmap (PNG, JPEG,
+  …, byte for byte) plus its `brightness`, `contrast`, `mode` and `threshold`; the dots depend on those, the DPI and
+  the target size, and would degrade a little on every resize. It is worked out whenever it is needed: by
+  the job, and by the canvas, which draws an image on a raster layer as the dots it will burn.
 * **Every mutation goes through a command.** The document is only ever changed through a `Command`, so undo
   cannot silently lose a step.
 
@@ -37,7 +39,8 @@ pyrograph/
 │   ├── document.py     Document — the layer stack
 │   ├── commands.py     Command, UndoStack and the concrete operations
 │   └── serialize.py    .pyg read/write
-└── job.py              Document + layer → RasterJob
+├── job.py              Document + layer → RasterJob or VectorJob
+└── relief.py           Document + relief layer → ReliefJob, one slice at a time
 ```
 
 `Transform` is an SVG `matrix(a b c d e f)`; `a.then(b)` applies `a` first. `Path.bounds()` computes the
@@ -64,8 +67,12 @@ shape.
 project.pyg (ZIP)
 ├── document.svg     geometry — standard SVG, opens in Inkscape
 ├── project.json     layers, laser parameters, object metadata
-└── images/*.png     the original bitmaps, byte for byte
+└── images/*         the original bitmaps (PNG, JPEG, …), byte for byte
 ```
+
+An image keeps its own format and extension; the SVG's `<image href>` names the member. Older files stored
+every image as `images/<id>.png`, and the reader falls back to that. An image's brightness, contrast, mode
+and threshold go into `project.json`, each only when it differs from its default.
 
 **`document.svg` stays valid SVG on its own.** No custom namespace, no foreign attributes — everything of
 ours lives in `project.json` and refers to SVG elements by `id`. That keeps the geometry readable by other
@@ -123,8 +130,21 @@ job), `use`, clipping, masks, gradients. Rounded rectangle corners are ignored.
 `pyrograph.job.build_raster_job(document, layer_index)` is the only place where millimetres become pixels.
 The layer's DPI decides the raster size, the layer's bounding box decides the origin, the layer's parameters
 ride along unchanged. Paths are stroked at the layer's `line_width_mm` — a laser follows outlines, it does
-not fill them. `build_vector_job` is its counterpart for a layer that is traced rather than rasterised
-(see "Filling an area on a machine that cannot raster" below, and `docs/architecture.md`).
+not fill them. Each image is placed, given its brightness and contrast, and turned into dots on its own on
+the layer's pixel grid (`render_image`: bicubic and Pillow's Floyd–Steinberg in Dither mode,
+nearest-neighbour and a plain threshold in Threshold mode, nearest-neighbour greys in Greyscale mode), then
+the paths are drawn over it; the canvas calls the same function, so what it shows is exactly what is sent.
+`build_vector_job` is its counterpart for a layer that is traced rather than rasterised (see "Filling an
+area on a machine that cannot raster" below, and `docs/architecture.md`).
+
+A layer whose `burn_as` is `relief` is neither: `relief.build_relief_job` draws it like a raster, turns
+each pixel's grey into a number of slices, and makes each slice's scan lines when it is sent
+(`docs/gui.md`, "Relief"). **How an image's greys reach the layer is the image's mode; how the layer burns
+them is the layer's.** Every combination means something: a Greyscale image on a relief layer is a depth
+map, a dithered one is cut to full depth where it has dots. A Greyscale image on a raster layer needs a
+power per dot, which only a machine with `DeviceProfile.grey_raster` can burn (the LaserPeckers, the LP5
+with a known firmware fault, `docs/gui.md`); elsewhere it is refused before anything burns rather than
+quietly dithered.
 
 The stroke width matters more than it looks. Measured on paper at power 30: a filled area comes out solid
 black, the same settings with a 0.1 mm hairline are barely visible, and 0.3 mm is clearly legible. In a

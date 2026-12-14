@@ -3,6 +3,8 @@
 import zipfile
 from xml.etree import ElementTree as ET
 
+import pytest
+
 from pyrograph.document import (
     Document,
     LaserParams,
@@ -162,6 +164,8 @@ def test_a_file_from_a_newer_version_still_opens(tmp_path):
     assert result.ignored == ["Layer: air_assist"]
 
 
+
+
 def test_round_trip_keeps_layer_colours_and_letter_spacing(tmp_path, font_path):
     text = TextObject(id="otext", text="Hi", font_path=font_path, letter_spacing_mm=1.5)
     document = Document(layers=[Layer(name="a", objects=[text]), Layer(name="b", colour="#2f9e44")])
@@ -178,3 +182,16 @@ def test_round_trip_keeps_text_weight_and_slant(tmp_path, font_path):
     loaded = load_pyg(tmp_path / "w.pyg").document
     assert (loaded.object("oheavy").weight, loaded.object("oheavy").slant_deg) == (650.0, -8.0)
     assert (loaded.object("oplain").weight, loaded.object("oplain").slant_deg) == (None, 0.0)
+
+
+def test_missing_image_file_names_object_and_path(tmp_path, sample_objects):
+    path = tmp_path / "broken.pyg"
+    save_pyg(Document(layers=[Layer(objects=list(sample_objects))]), path)
+    broken = tmp_path / "without-image.pyg"
+    with zipfile.ZipFile(path) as source, zipfile.ZipFile(broken, "w") as target:
+        for item in source.infolist():
+            if not item.filename.startswith("images/"):
+                target.writestr(item, source.read(item))
+
+    with pytest.raises(ValueError, match=r"image 'oimage' is missing: .*'images/oimage\.png'"):
+        load_pyg(broken)

@@ -11,10 +11,10 @@ record what it did.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .geometry import Rect
-from .layer import Layer
+from .layer import LAYER_COLOURS, Layer
 from .objects import DocumentObject
 
 
@@ -51,3 +51,14 @@ class Document:
             for obj in layer.objects:
                 box = obj.bounds() if box is None else box.union(obj.bounds())
         return box
+
+    def new_layer(self, name: str, like: int = -1) -> Layer:
+        """A layer ready to add: called ``name``, in a colour no layer has yet (the palette again from the
+        start once every one is taken), with the laser settings of the layer at ``like`` if there is one —
+        a second layer is usually the same laser with one value changed."""
+        used = {layer.colour for layer in self.layers}
+        colour = next((c for c in LAYER_COLOURS if c not in used), LAYER_COLOURS[len(used) % len(LAYER_COLOURS)])
+        layer = Layer(name=name, colour=colour)
+        if 0 <= like < len(self.layers):
+            layer.params = replace(self.layers[like].params)
+        return layer

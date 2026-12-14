@@ -52,7 +52,7 @@ VectorJob(polylines, bounds, params, skipped)   # flattened outlines in document
 `build_raster_job` and `build_vector_job` both build from the document; neither converts the other. The
 caller asks `profile.runs_raster(layer)` which one a layer gets: a machine with one way decides alone (an LP2
 rasterises, a galvo traces), and one with both, like the LP5, traces a layer unless it holds an image or
-the layer is set to "Force raster".
+its *Burn as* is Raster. A layer set to Relief is neither: `pyrograph.relief` cuts it in slices.
 
 On a LaserPecker a vector job travels the way Design Space sends one: as a G-code file (header tag `0x20`)
 followed by the usual print start (`laserpecker.gcode`). `build_vector_job` puts its paths in a
