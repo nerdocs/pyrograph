@@ -1,10 +1,11 @@
 """The in-memory device: enough of a device that the whole driver runs against it."""
 
+import pytest
 from PIL import Image
 
 from laserpecker import protocol as p
 from laserpecker.device import LaserPecker
-from laserpecker.transport import MockTransport
+from laserpecker.transport import MockTransport, TransportError
 
 
 def _device() -> LaserPecker:
@@ -113,3 +114,40 @@ def test_a_held_job_with_an_error_is_stopped_instead_of_waited_for():
     with pytest.raises(TransportError, match="held the job"):
         device.wait_until_done(poll=0)
     assert device.status().finished, "the held job was not stopped"
+
+
+def _upload_with(transport: MockTransport, stray: bytes | None = None, end_reply: bytes | None = None) -> None:
+    """Upload a small raster, with ``stray`` arriving while the payload goes out, and the device's answer at
+    the end replaced by ``end_reply`` (``b""`` for none at all)."""
+    write = transport.write
+
+    def write_and_meddle(data: bytes) -> None:
+        receiving = transport._expect_payload
+        if receiving and stray is not None and stray not in transport._replies:
+            transport._replies.append(stray)
+        write(data)
+        if receiving and not transport._expect_payload and end_reply is not None:
+            transport._replies.pop()  # the acknowledgement
+            if end_reply:
+                transport._replies.append(end_reply)
+
+    transport.write = write_and_meddle
+    LaserPecker(transport).engrave_image(Image.new("L", (8, 8)), 10.0, 10.0, 2.0)
+
+
+def test_an_upload_is_answered_by_a_file_frame_not_by_a_stray_one():
+    transport = MockTransport()
+    _upload_with(transport, stray=p.build_frame(p.Func.PRINT, [(0, 1), (0, 1)]))
+    assert any(frame[3] == p.Func.PRINT for frame in transport.commands), "the job never started"
+
+
+def test_an_upload_that_goes_unanswered_says_so_and_names_what_else_came():
+    stray = p.build_frame(p.Func.PRINT, [(0, 1), (0, 1)])
+    with pytest.raises(TransportError, match=f"no acknowledgement .*other frames received: {stray.hex()}"):
+        _upload_with(MockTransport(), stray=stray, end_reply=b"")
+
+
+def test_an_upload_refused_at_its_end_gives_the_reply():
+    refused = p.build_frame(p.Func.FILE, [(2, 1), (0, 1), (0, 1)])
+    with pytest.raises(TransportError, match=f"refused the upload at its end \\(reply {refused.hex()}\\)$"):
+        _upload_with(MockTransport(), end_reply=refused)

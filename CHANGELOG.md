@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- LaserPecker driver: an upload waits for the device's file acknowledgement, skipping any other frame that
+  arrives meanwhile instead of taking it for a refusal. A failed upload now says whether nothing came back
+  in 60 s or the device refused the file at its end (with its reply), and names any other frames received.
 - Layer management: add, delete, reorder, rename and recolour layers in the layer panel, all undoable. The
   list is the job, burned top to bottom; a new layer copies the selected layer's settings. Each layer has a
   colour the canvas draws its objects in (saved in `project.json`; the SVG stays black).

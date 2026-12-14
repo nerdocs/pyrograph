@@ -75,15 +75,25 @@ class LaserPecker:
         if hasattr(self.transport, "flush_input"):
             self.transport.flush_input()
         self.transport.write(frame)
+        reply, skipped = self._read_reply(timeout, expect_func)
+        if reply is None:
+            raise TransportError("no matching reply from device" if skipped else "no reply from device")
+        return reply
+
+    def _read_reply(self, timeout: float, expect_func: int | None = None) -> tuple[bytes | None, list[bytes]]:
+        """The first frame to arrive with ``expect_func`` (any frame if ``None``), or ``None`` if none came
+        within ``timeout``; with the unrelated frames skipped on the way."""
         deadline = time.monotonic() + timeout
+        skipped = []
         while True:
             reply = self.transport.read_frame(max(0.1, deadline - time.monotonic()))
             if reply is None:
-                raise TransportError("no reply from device")
+                return None, skipped
             if expect_func is None or reply[3] == expect_func:
-                return reply
+                return reply, skipped
+            skipped.append(reply)
             if time.monotonic() >= deadline:
-                raise TransportError("no matching reply from device")
+                return None, skipped
 
     def send(self, frame: bytes) -> None:
         """Fire and forget — used for preview updates that are not acknowledged."""
@@ -264,9 +274,16 @@ class LaserPecker:
         # Do not send an exit here. The Android app does close its transfers with 0xFF, but that is
         # part of its packet protocol (0xD0); on this raw-upload path it makes the device discard the
         # file — measured: the upload is acknowledged but the ID never appears in the file list.
-        reply = self.transport.read_frame(timeout=60.0)
-        if reply is None or p.parse_file_status(reply) != 1:
-            raise TransportError("device did not acknowledge the upload")
+        # Only a file frame answers the upload: the device sends acknowledgements unprompted, and one
+        # arriving while the payload goes out would otherwise be taken for the answer, failing an upload
+        # that may have been fine. The error says which failure it was, and names anything else that came:
+        # one upload on an LP5 failed here once (2026-12-13), and that left nothing to tell why.
+        reply, skipped = self._read_reply(60.0, expect_func=p.Func.FILE)
+        others = f"; other frames received: {' '.join(frame.hex() for frame in skipped)}" if skipped else ""
+        if reply is None:
+            raise TransportError(f"no acknowledgement from the device within 60 s of the upload{others}")
+        if p.parse_file_status(reply) != 1:
+            raise TransportError(f"device refused the upload at its end (reply {reply.hex()}){others}")
 
     def engrave_image(
         self,
