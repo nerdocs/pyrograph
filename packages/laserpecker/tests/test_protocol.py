@@ -4,6 +4,8 @@ The expected byte strings were derived from LDS 2.12.1's own encoder (``Laserpec
 encodings from executing its ``image_bg.wasm`` on synthetic images.
 """
 
+import pytest
+
 from laserpecker import protocol as p
 from laserpecker.imaging import pack_bits
 from laserpecker.transport import _FrameAssembler
@@ -39,6 +41,60 @@ def test_preview_uses_tenths_of_a_millimetre():
     assert body[3:5] == (200).to_bytes(2, "big")  # height 20 mm
     assert body[5:7] == (50).to_bytes(2, "big")  # x 5 mm
     assert body[7:9] == (25).to_bytes(2, "big")  # y 2.5 mm
+
+
+def test_a_multi_rectangle_preview_lists_each_rectangle_in_tenths():
+    frame = p.preview_rects([(5.0, 2.5, 0.1, 0.1), (60.0, 80.0, 10.0, 20.0)], power=3)
+    body = frame[4:]
+    assert body[:3] == bytes([p.PreviewState.MULTI_RECTANGLE, 3, 2])  # state, power, count
+    assert body[3:11] == b"".join(v.to_bytes(2, "big") for v in (50, 25, 1, 1))
+    assert body[11:19] == b"".join(v.to_bytes(2, "big") for v in (600, 800, 100, 200))
+    assert len(body) == 19 + 2  # and the checksum
+
+
+def test_a_multi_rectangle_preview_fits_one_frame():
+    p.preview_rects([(0.0, 0.0, 0.1, 0.1)] * p.MAX_PREVIEW_RECTS)
+    with pytest.raises(p.ProtocolError):
+        p.preview_rects([(0.0, 0.0, 0.1, 0.1)] * (p.MAX_PREVIEW_RECTS + 1))
+    with pytest.raises(p.ProtocolError):
+        p.preview_rects([])
+
+
+def test_a_file_preview_names_the_file_and_the_light_level():
+    body = p.preview_file(0x01020304, power=3)[4:-2]
+    # state, file id, X, Y (unread by the firmware), custom, px, pwr, obj_d, mount — LDS' layout
+    assert body == bytes([1, 1, 2, 3, 4, 0, 0, 0, 0, 0, 4, 3, 0, 0, 1])
+
+
+def test_a_path_file_matches_lds_point_encoder():
+    # svg_to_points_wasm on "M 50 40 L 70 40 L 70 60" with the origin at (40, 30) mm.
+    payload = p.path_payload([[(10.0, 10.0), (30.0, 10.0), (30.0, 30.0)]])
+    assert payload == bytes.fromhex("7ffe000303e803e80bb803e80bb80bb87ffa")
+
+
+@pytest.mark.parametrize("point", [(-0.5, 1.0), (1.0, -0.5), (700.0, 1.0)])
+def test_a_path_point_off_the_file_says_so(point):
+    """It used to fail as struct's "'H' format requires 0 <= number <= 65535"."""
+    with pytest.raises(p.ProtocolError, match="off the bed"):
+        p.path_payload([[(1.0, 1.0), point]])
+
+
+def test_a_path_header_lays_out_the_box_and_polyline_count():
+    header = p.path_header(
+        file_id=0x01020304, width=300, height=200, nx=400, ny=500, dpi=254, polylines=2, name="x"
+    )
+    assert header[0] == p.DataTag.PATH
+    assert header[1:5] == bytes.fromhex("012c00c8")  # w, h
+    assert header[5:9] == bytes.fromhex("01020304")
+    assert header[11:15] == bytes.fromhex("019001f4")  # nx, ny
+    assert header[16:18] == (254).to_bytes(2, "big")
+    assert header[18:22] == (2).to_bytes(4, "big")
+    assert header[34:35] == b"x" and len(header) == 64
+
+
+def test_a_header_name_drops_what_a_fat_file_name_cannot_hold():
+    assert p.header_name('a/b:c*d?"e<f>g|h\\i\nj') == b"a_b_c_d__e_f_g_h_i_j"
+    assert p.header_name("Münze (1)") == "Münze (1)".encode()
 
 
 def test_file_transfer_adds_header_length():

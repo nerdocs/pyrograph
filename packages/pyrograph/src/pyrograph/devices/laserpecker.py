@@ -16,7 +16,23 @@ from laserpecker.transport import MockTransport, TransportError
 from ..document import LaserParams, Point, Rect
 from ..job import RasterJob, VectorJob
 from ..relief import ReliefSlice
-from .base import DeviceProfile, DeviceState, DeviceStatus, LaserOption
+from .base import (
+    CENTRE_DOT_MM,
+    DeviceProfile,
+    DeviceState,
+    DeviceStatus,
+    Frame,
+    FrameShape,
+    LaserOption,
+)
+
+CIRCLE_SEGMENTS = 180
+"""How many straight pieces a circle frame is drawn with as a path file: 2° each, so a 100 mm circle strays
+from the true one by under 0.04 mm."""
+
+OUTLINE_PREVIEW_SWITCHED_ON = (
+    "Switched on the engraver's Outline Preview setting, so it traces the frame as drawn rather than as its box"
+)
 
 
 def rounded_zone(area: Rect, ratio_w: float, ratio_h: float, steps: int = 16) -> tuple[Point, ...]:
@@ -73,6 +89,9 @@ def profile_for_model(model: models.Model) -> DeviceProfile:
         grey_raster_experimental=model.grey_rasters_experimental,
         rotary=True,
         autofocus=True,
+        # The circle and the outline are uploaded path files, traced: only where the firmware traces files.
+        frame_shapes=(FrameShape.BOX, FrameShape.CENTRE)
+        + ((FrameShape.CIRCLE, FrameShape.OUTLINE) if model.vector_preview else ()),
         depth_speeds=model.depth_speed_mm_s,
         raster_speed=model.raster_speed,
         dot_dwell_us=model.dot_dwell_us,
@@ -190,8 +209,40 @@ class LaserPeckerDevice:
             state, progress=progress, message=message, blocked=blocked, current_pass=current_pass
         )
 
-    def frame(self, bounds: Rect, power: int = 1) -> None:
-        self.driver.preview(bounds.x, bounds.y, bounds.width, bounds.height, power)
+    def frame(self, frame: Frame, power: int = 1) -> str:
+        """The box is a rectangle preview. The centre is LDS' "Center point": a rectangle preview of a
+        0.1 mm square, there. The circle and the outline are uploaded as a path file and previewed, which
+        traces them as solid lines — once the machine's Outline Preview setting is on, which this switches
+        on if it isn't (and says so in the note returned)."""
+        problem = self.profile.cannot_frame(frame)
+        if problem:
+            raise ValueError(f"Not framing: {problem}")
+        if frame.shape is FrameShape.BOX:
+            bounds = frame.bounds
+            self.driver.preview(bounds.x, bounds.y, bounds.width, bounds.height, power)
+            return ""
+        if frame.shape is FrameShape.CENTRE:
+            ((centre,),) = frame.lines()
+            half = CENTRE_DOT_MM / 2
+            self.driver.preview(centre.x - half, centre.y - half, CENTRE_DOT_MM, CENTRE_DOT_MM, power)
+            return ""
+        note = self._switch_on_outline_preview()
+        lines = [[(point.x, point.y) for point in line] for line in frame.lines(CIRCLE_SEGMENTS)]
+        self.driver.preview_path(lines, power, name="pyrograph frame")
+        return note
+
+    def _switch_on_outline_preview(self) -> str:
+        """Make sure the machine's "Outline Preview" setting is on (``g_view`` 0): with it off the firmware
+        traces a previewed file as its box (8.0.9, status bit ``0x8``, filled at ``0x080373ca``). Asked each
+        time, since it can be switched in the vendor app while connected; the setting only changes how a
+        file is previewed. A note if it was switched, empty if it was already on."""
+        if self.driver.settings(timeout=IDENTIFY_TIMEOUT_S).get("g_view", 1) == 0:
+            return ""
+        if self.driver.set_outline_preview(True).get("g_view", 1) != 0:
+            raise ValueError(
+                "The engraver did not take the Outline Preview setting, so it can't trace the frame as drawn"
+            )
+        return OUTLINE_PREVIEW_SWITCHED_ON
 
     def stop_frame(self) -> None:
         self.driver.preview_stop()

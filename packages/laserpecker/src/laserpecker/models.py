@@ -137,6 +137,17 @@ class Model:
     LDS uses these on an LP5 for relief and metal cutting, and for every vector job on firmware without
     its newer ``0x30`` point format. Set once a model has run one."""
 
+    multi_preview: bool = False
+    """Takes a multi-rectangle preview (``0x02`` state 12): LDS' setting config lists ``multi_preview`` for
+    firmware 800–899 and 8000–8499 (the LP5) and newer models, not the LP2. LDS offers it as an
+    experimental setting. An LP5 traces 24 dots sent this way, repeating until stopped (2026-12-13)."""
+
+    vector_preview: bool = False
+    """Traces a stored path (``0x30``) or G-code file with the preview light (``0x02`` state 1), as drawn,
+    while its "Outline Preview" setting is on (``g_view`` 0). Read from the LP5's firmware (8.0.9, runner
+    ``0x080272e0``) and traced on one (2026-12-13). LDS previews this way (its editor's ``LPVectorPreview``)
+    when Outline Preview is on, on firmware 800–899, 8000–8499 and newer, in plane mode."""
+
     @property
     def has_frequency(self) -> bool:
         """Some laser on this model takes a pulse frequency (LDS ``hasFrequency``)."""
@@ -204,6 +215,8 @@ LP5 = Model(
     pixel_power=True,
     safety_interlock=True,
     gcode_files=True,
+    multi_preview=True,
+    vector_preview=True,
     depth_speed_mm_s=LP5_DEPTH_SPEED_MM_S,
     raster_speed=False,
     dot_dwell_us=20.0,
