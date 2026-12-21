@@ -12,7 +12,7 @@ Qt Widgets (PySide6), started with `pyrograph-gui [file.pyg]`.
 │ ╱ │ ☑ Photo (1)   │0│  ▣▣  ▌▌▌▌▌▌▌▌         │   │ ───────────────── │
 │ ▭ │               │ │                       │   │ Job               │
 │ ○ │ Laser params  │2│  ┌──▫────▫──┐         │   │  ● idle           │
-│ ∿ │  power, depth │0│  ▫  selected ▫        │   │  Frame     Stop   │
+│ ∿ │  power, depth │0│  ▫  selected ▫        │   │  Frame ⬚▾  Stop   │
 │ ⬠ │  passes,speed │ │  └──▫────▫──┘         │   │  Engrave          │
 │ T │  dpi, line w. │4│                       │   │  Pause     Abort  │
 │ ▩ │               │0└────────────────────────┘   │                   │
@@ -305,7 +305,8 @@ An LP5 takes coordinates over its 120 × 160 mm best area, but in that rectangle
 can't reach the bed (a burnt outline faded out there), and its firmware only clamps to the rectangle. So
 where a profile has a `safe_zone`, the canvas draws it instead of the plain best-area rectangle: LDS'
 "optimal laser engraving area", straight along the middle 60 % of each side with curved corners
-(`devices.laserpecker.rounded_zone`). Framing a box whose corners leave it puts LDS' note in the status bar
+(`devices.laserpecker.rounded_zone`). Framing a box whose corners leave it (or a centre or circle whose
+points do) puts LDS' note in the status bar
 for a while and frames anyway, as LDS does; nothing refuses. Whether LDS' curves are tight enough is still
 to be tested on the machine.
 
@@ -393,6 +394,35 @@ told otherwise, which is the point: the outline stays visible while the workpiec
 *Frame* is paired with *Stop*, and while it runs everything else is out of reach, because the head is
 moving. Disconnecting stays available and sends the stop on the way out; closing the port on its own would
 leave the machine tracing with nobody left to tell it otherwise.
+
+**What a frame traces.** The small icon between *Frame* and *Stop* chooses it (`devices.FrameShape`), always
+on the bounding box of what will burn:
+
+* **Box** — the default, and where every session starts: the choice is not remembered.
+* **Centre point** — LDS' "Center point": a dot on the box's centre. On a LaserPecker it is a rectangle
+  preview of a 0.1 mm square, exactly what LDS sends.
+* **Circle** — the largest circle inside the box, for round work: a coin as wide as the design sits with its
+  rim on it, where a box's corners would hang off the piece. LDS has no such mode. The galvo draws it with
+  its pointer like any outline. A LaserPecker has no circle command, so on the LP5 the circle (180 straight
+  pieces) is uploaded as a path file and previewed (`0x02` state 1), which traces it as a solid line. That
+  needs the engraver's "Outline Preview" setting on (`g_view` 0), without which the firmware traces the
+  file's box: it is asked at each circle frame and switched on if it is off, with a word in the status bar.
+  Nothing else changes with it — it only decides how a previewed file is traced. Only machines whose
+  firmware traces files (`Model.vector_preview`) offer the circle, so the LP2 has none.
+* **Outline** — the design itself, as LDS' vector preview shows it: every shape and text in a visible layer
+  along its outline, every image (raster or relief) as its box, turned with it (`job.frame_outlines`).
+  Fills aren't hatched, since a frame is about where the edges land. Like the others it covers the whole
+  document, not the selection. The LP5 uploads it as one path file and traces it like the circle; a design
+  it already holds isn't sent again, and the device keeps its last 399 files itself, so framing often
+  costs nothing. The galvo draws it with its pointer, which can't be switched off between two outlines,
+  so the jumps between them show. A busy design makes a long loop, redrawn more slowly.
+
+A shape the connected machine can't trace is greyed out, and a choice of one falls back to the box on
+connecting. The safe-zone note checks the points the chosen shape passes through (every point of an
+outline), so a circle that keeps clear of the LP5's corners frames without one. The icon shows the shape
+chosen, so a frame that will trace a circle says so before it is pressed. A frame that leaves the bed is
+refused, as Engrave refuses it: it would show where nothing can burn (`DeviceProfile.cannot_frame`, which
+the command line's `frame` asks too). So is an outline frame of a design with nothing that has an outline.
 
 ## Not there yet
 

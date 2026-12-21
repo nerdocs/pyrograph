@@ -341,6 +341,36 @@ def test_framing_runs_until_it_is_stopped(app, window):
     assert not panel.stop_button.isEnabled()
 
 
+def test_the_frame_shape_is_the_box_until_another_is_chosen(app, window):
+    from laserpecker.protocol import Func, PreviewState
+
+    from pyrograph.devices import FrameShape
+
+    panel = window.device
+    shapes = panel.frame_shape_button
+    assert shapes.shape is FrameShape.BOX
+    assert all(action.isEnabled() for action in shapes.shape_actions.values()), "any, before connecting"
+
+    shapes.choose(FrameShape.CIRCLE)
+    panel.open_requested.emit("laserpecker", "mock", "")  # the mock is an LP2, which has no circle
+    assert _pump(app, lambda: panel._connected)
+    assert not shapes.shape_actions[FrameShape.CIRCLE].isEnabled()
+    assert shapes.shape is FrameShape.BOX, "a shape the machine can't trace falls back to the box"
+
+    shapes.shape_actions[FrameShape.CENTRE].trigger()
+    assert shapes.shape is FrameShape.CENTRE
+    panel.frame()
+    assert _pump(app, lambda: panel._framing)
+    assert not shapes.isEnabled(), "not while tracing"
+    sent = [frame for frame in panel.worker.device.driver.transport.commands if frame[3] == Func.PREVIEW]
+    body = sent[-1][4:]
+    assert body[0] == PreviewState.RECTANGLE and body[1:5] == bytes([0, 1, 0, 1]), "a 0.1 mm dot"
+
+    panel.stop_frame()
+    assert _pump(app, lambda: not panel._framing)
+    assert shapes.isEnabled()
+
+
 def test_disconnecting_stops_the_machine_first(app, window):
     """Closing the port leaves the device tracing with nobody left to tell it otherwise."""
     panel = window.device
@@ -917,7 +947,9 @@ def test_framing_works_with_the_guard_open(app):
     worker.device.driver.transport.error = 1
     said: list[str] = []
     worker.failed.connect(said.append)
-    worker.frame(Rect(10, 10, 20, 20), 1)
+    from pyrograph.devices import Frame
+
+    worker.frame(Frame(Rect(10, 10, 20, 20)), 1)
     assert not said
     assert any(frame[3] == 0x02 for frame in worker.device.driver.transport.commands), "no frame was sent"
 
@@ -1913,6 +1945,24 @@ def test_framing_outside_the_safe_zone_says_so_but_still_frames(app):
     panel.set_document(centre)
     panel.frame()
     assert notes == [OUTSIDE_SAFE_ZONE] and len(frames) == 2, "the centre is fine"
+    panel.shutdown()
+
+
+def test_framing_off_the_bed_is_refused(app, monkeypatch):
+    """As Engrave refuses it: a frame off the bed shows where nothing can burn."""
+    from pyrograph.devices import LP5
+    from pyrograph.gui.device import DevicePanel
+
+    said: list[str] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, text: said.append(text))
+    panel = DevicePanel()
+    panel._profile = LP5
+    frames: list = []
+    panel.frame_requested.connect(lambda frame, power: frames.append(frame))
+    panel.set_document(Document(layers=[Layer(objects=[_square(-5, 50, 20)])]))
+    panel.frame()
+    assert not frames
+    assert said and said[0].startswith("Not framing: the motif (-5, 50) – (15, 70) mm extends beyond")
     panel.shutdown()
 
 

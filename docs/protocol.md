@@ -133,14 +133,14 @@ Request: `func=0x00`, `data = [state, 0, 0, 0, 0]` (5 bytes, padding differs per
 | state | Returns | Parser |
 | --- | --- | --- |
 | 0 | working status | `WorkStatusResult`, §4.1 |
-| 1 | list of file IDs on SD card | 4-byte big-endian IDs from offset 5, stride 4. An LP5 lists none, before or after an upload |
+| 1 | list of file IDs on SD card | 4-byte big-endian IDs from offset 5, stride 4. An LP5 lists none: its handler is a stub (8.0.9, `0x08016780`) |
 | 2 | device settings | `SettingResult`, §4.2 |
 | 3 | firmware version | `VersionResult`, §4.3 |
 | 5 | MAC address | bytes 7, 8, 9 (hex, last three octets) |
 | 7 | named file list (long frame) | 8-byte hex index + NUL-terminated name, from offset 19 |
 | 8 | device name | UTF-8 from offset 6, length `buf[2]-6` |
 | 9 | connectivity | `deviceConnectResult`: `ble=buf[6]`, `wifi=buf[7]`, `tcp=buf[8]`, IP string from 9 |
-| 10 | is file ID cached? | `data = [10, 0, mount, id32]`, `mount` 1 = SD, 0 = USB stick |
+| 10 | is file ID cached? | `data = [10, 0, mount, id32]`, `mount` 1 = SD, 0 = USB stick. Byte 7 of the reply is 1 if held: answered by an LP5 (its only way to ask), not by an LP2 |
 | 11 | Wi-Fi module version | text fields from offset 6 |
 | 12 | camera domain | comma-separated JSON from offset 6 |
 | 13 | Wi-Fi provisioning progress | — |
@@ -201,6 +201,30 @@ All variants share `func=0x02`; `data[0]` selects the sub-mode.
 | 11 | 1 | `pwr` | preview laser power |
 | 12 | 2 | `obj_d` | diameter × 100 |
 
+**File preview** (`state` 1) — `[1, fileId(4), X(2), Y(2), custom, px, pwr, obj_d(2), mount]`, LDS'
+`vectorPreviewCommand`. LDS previews this way (its editor's `LPVectorPreview`, "Vector preview") when the
+engraver's "Outline Preview" setting is on, on firmware 800–899, 8000–8499 and newer, in plane mode; otherwise
+it previews rectangles. Read from the LP5's firmware (8.0.9; parser `0x080175dc`, runner `0x080272e0`), and
+a circle traced on one (2026-12-13):
+
+* It opens the stored file with that ID the way print start does (`mount` 1: the ID's entry in the device's
+  file list) and repeats until a stop (state 3) — seen on the machine: a solid line, repeating.
+* A path file (`0x30`–`0x32`) or a G-code file (`0x20`/`0x21`) is traced as drawn — but only in plane mode
+  and while the "Outline Preview" setting is on (`g_view` 0 in `0x06`); with it off, and for any other file,
+  the file's bounding box is traced. Its header must pass the same box check as a print (error 6).
+* X, Y, `px` and `obj_d` are never read: the header places the file. `pwr` is the light's level, 0–10.
+* A path file traces at a fixed speed. A G-code file would take its speed from the last print start (`F` is
+  overridden as in a job), so pyrograph uses path files.
+
+LDS uploads the preview as a path file of the objects' outlines (images as their boxes); pyrograph uploads
+a circle the same way for its circle frame.
+
+**Multi-rectangle preview** (`state` 12) — LDS' "multi-range preview", an experimental setting there, for
+firmware whose setting config lists `multi_preview` (800–899, 8000–8499 and newer; not the LP2). `data`:
+`[12, pwr, count]`, then per rectangle `x`, `y`, `w`, `h`, each 2 bytes × 10. LDS sends one rectangle per
+selected object, or in centre mode a 0.1 mm square on each one's centre. At most 30 fit one frame; the
+firmware's own limit is unknown. On an LP5 (2026-12-13) 24 dots are all traced, repeating until stopped.
+
 **Focus / stand** (`state` 6) — `[6, dir, height×10 (2), 0, 0(2), 0(2), 0, 4, 1]`, `dir`: 0 down, 1 up, 2 stop.
 
 **Lift table** (`state` 11) — `[11, ctrl, dist×100 (2), focal×100 (2)]`, `ctrl`: 0 down, 1 up, 2 stop, 3 autofocus.
@@ -214,13 +238,44 @@ Reply: `fileStatusResult.rev == 1` means "ready, send the data". LDS waits up to
 For line (`fill`) data the announced length is `64 + 6 × line_count`.
 
 **Delete** — `data = [state, index32, 0, mount]`:
-`state` 4 = erase everything, 6 = erase by index, 7 = erase by name (NUL-terminated string follows).
+`state` 4 = erase everything, 6 = erase by index, 7 = erase by name (NUL-terminated string follows), as LDS
+names them. LDS only deletes from its file-manager screen, on the USB stick (`mount` 0); it never deletes
+the files it uploads for jobs and previews.
+
+On an LP5 (8.0.9, `0x0801124c`; delete by ID measured 2026-12-13):
+
+* `state` 6, `mount` 1 deletes the file whose **ID** is `index` (`0x0801b548`) and frees its slot. Reply
+  `aabb 08 05 06 <result> 00 00 00 …`: result 1 if it was there, 0 if not. With `mount` 0 `index` is the
+  Nth file on the stick instead.
+* `state` 4 erases every stored job file and the ID table (`0x0801b41c`; read, not run). It also zeroes
+  four bytes of EEPROM at address 8 whose use is unknown.
+* `state` 7 lists file names in a long `AA CC` frame; it deletes nothing.
+
+**How an LP5 keeps its files** (8.0.9, read). Files go to the internal SD card (`mount` 1) as
+`LaserPeckerFile/<header name>(<id hex>).lpb`, with a 400-slot ID table in EEPROM. A finished upload takes
+the first free slot and deletes the file in the slot after it, so at most 399 are kept and the oldest go
+first: **storage never needs clearing by the host**. An upload that wouldn't fit evicts files by slot until
+it does, and is refused (`[5, 1, 0]`) only if nothing more can go. A delete leaves a hole, which the next
+upload takes, dropping the file after it, oldest or not; deleting the newest file is harmless, since the
+slot after it is the one already free. Uploading an ID it holds under the same header name replaces the
+file. The name must be one FAT takes, or the upload fails at its end (`[5, 2, 0]`), keeping any old file.
+A card with no filesystem is formatted, on upload or at boot.
 
 ### 3.5 `0x06` — write settings
 
 `data` = 20 single bytes: `[1, free, buzzer, view, g_view, 0, z_flag, z_dir, key_view, ir_dst, key_print,
 r_flag, s_flag, dir, g_pwr, s_rep, car_flag, print_dir, 0, overscan_flag]`.
 `z_dir` is sent as 0 when the UI value is 2.
+
+`g_view` is inverted: LDS' "Outline Preview" toggle shows on when it is 0 and writes 0 for on. An LP5 came
+with it at 1 (off). `key_view` is LDS' "Touch Buttons" (the preview and stop keys on the laser unit), `ir_dst`
+its "Red light stay".
+
+On the LP5 (8.0.9) the handler (`0x080372f0`, parsed by `0x080177e8`) folds the bytes into a status word,
+one bit each: `free` `0x1`, `buzzer` `0x2`, `view` `0x4`, `g_view` `0x8` (set: previewed files trace as their
+box), `z_flag` `0x20`, `z_dir` `0x40`, `key_view` `0x80`, `ir_dst` `0x100` (the red light), `key_print`
+`0x200`, `r_flag` `0x400`, `s_flag` `0x800`, `dir` `0x1000`, `g_pwr` `0x2000`, `s_rep` `0x4000`,
+`overscan_flag` `0x40000`. The fixed 0 after `g_view` goes elsewhere; `car_flag` and `print_dir` aren't kept.
 
 ### 3.6 `0x09` — protective cover
 
@@ -330,8 +385,8 @@ Sequence used by LDS for a raster image (`sendImageFile` → `sendFile`), all ov
 ### 5.1 File ID
 
 `fileId = parseInt(hashSum(MD5(name)), 16)` — a 32-bit integer derived from the file name. Any stable 32-bit
-number works as long as the same value is used in the header and in `print start`. Query state 1 (or 10) tells
-whether the ID is already cached on the device, which lets LDS skip the upload entirely.
+number works as long as the same value is used in the header and in `print start`. Query state 1 (or 10 on an
+LP5) tells whether the ID is already cached on the device, which lets LDS skip the upload entirely.
 
 **The ID is the identity of the stored content, and the device keeps what it already has.** Uploading a new
 image under an ID the device already stores does not replace it: the transfer is acknowledged, and the
@@ -372,7 +427,12 @@ Line header (`genLineDataCommand`) differs: `[0x40, w(2), h(2), fileId(4 at 5), 
 nx(2 at 14), ny(2 at 16), dpi(2 at 18), direction(20), name(34…)]`.
 
 Path header (`genPathDataCommand`): `[0x30, w(2), h(2), fileId(4), –, nx(2 at 11), ny(2 at 13), dpi(2 at 16),
-dataLen(4 at 18), name(34…)]`.
+dataLen(4 at 18), name(34…)]`. For a preview LDS gives the box in 0.1 mm (`getBound(…, 10)`).
+
+Path payload (`svg_to_points_wasm`, decoded by running it on test drawings): each polyline is `7F FE`, a
+2-byte point count, the points as x, y (2 bytes each, big-endian) in 0.01 mm from the header's `nx`, `ny`,
+then `7F FA`. `dataLen` is the number of polylines. `laserpecker.protocol.path_payload` writes it byte for
+byte the same.
 
 G-code header (`genGcodeDataCommand`): `[0x20, w(2), h(2), fileId(4), gcodeNums(4 at 9), nx(2 at 13),
 ny(2 at 15), dpi(2 at 17), name(34…)]`. `gcodeNums` is `gcode.split("\n").length`; the payload is the G-code
@@ -620,8 +680,8 @@ The driver sends LP5 rasters packed (`Model.packed_rasters`); the LP2 keeps `0x1
 * Whether an LP2 really burns nothing below power 16, and grey as a share of power, as its firmware says
   (§5.3); no one has burnt it yet.
 * The line/fill format (6 bytes per line) has not been decoded; it is only needed for vector fills.
-* The path format (`0x30`), which LDS uses for LP5 vectors; G-code files (`0x20`) do the same job and are
-  readable.
+* Burning a path file (`0x30`), which LDS uses for LP5 vectors. The format is decoded (§3.3, §5) and an LP5
+  traces one as a preview; as a job only G-code files (`0x20`) have been burnt.
 * Status, version, settings and print replies have been captured from an LP2 and an LP5; the less common
   replies still come from the LDS parsers only. The LP5 findings are written up in more detail, with
   firmware addresses, in the separate laserpecker-lp5 notes.
