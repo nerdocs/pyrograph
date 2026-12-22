@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-12-22
 
 - Frame shapes: a small menu beside *Frame* chooses what it traces on the bounding box — the box (still the
   default, and not remembered between runs), its centre point (LDS' "Center point", a 0.1 mm dot), or the

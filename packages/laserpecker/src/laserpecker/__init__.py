@@ -4,4 +4,4 @@ from .device import LaserPecker
 from .transport import BleTransport, SerialTransport
 
 __all__ = ["LaserPecker", "SerialTransport", "BleTransport"]
-__version__ = "0.2.0"
+__version__ = "0.3.0"
