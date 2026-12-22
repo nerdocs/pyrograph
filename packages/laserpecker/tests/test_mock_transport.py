@@ -130,6 +130,14 @@ def test_an_lp5_says_whether_it_holds_a_file_and_deletes_it():
     assert not device.delete_file(file_id), "nothing left to delete"
 
 
+def test_a_path_file_box_is_not_widened_by_float_noise():
+    """An edge at 0.1 + 0.2 mm used to be ceiled to 0.4, a box a tenth too wide."""
+    device = LaserPecker(MockTransport(sw_version=800))
+    device.preview_path([[(0.0, 0.0), (0.1 + 0.2, 0.1 + 0.2)]])
+    header = device.transport.uploads[-1][:64]
+    assert (int.from_bytes(header[1:3], "big"), int.from_bytes(header[3:5], "big")) == (3, 3)
+
+
 def _upload_with(transport: MockTransport, stray: bytes | None = None, end_reply: bytes | None = None) -> None:
     """Upload a small raster, with ``stray`` arriving while the payload goes out, and the device's answer at
     the end replaced by ``end_reply`` (``b""`` for none at all)."""

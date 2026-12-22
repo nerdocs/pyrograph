@@ -11,7 +11,7 @@ import argparse
 import sys
 import time
 
-from .devices import DeviceState, GalvoAdapter, LaserDevice, LaserPeckerDevice
+from .devices import DeviceState, Frame, FrameShape, GalvoAdapter, LaserDevice, LaserPeckerDevice
 from .document import import_svg, load_pyg, save_pyg
 from .job import build_raster_job, build_vector_job, is_relief
 
@@ -99,8 +99,6 @@ def _load(path: str):
 
 
 def cmd_frame(args) -> int:
-    from .devices import Frame, FrameShape
-
     frame = Frame.of(_load(args.file), FrameShape(args.shape))
     if frame is None:
         raise SystemExit("nothing to frame — the document is empty")
@@ -112,7 +110,9 @@ def cmd_frame(args) -> int:
     bounds = frame.bounds
     size = f"{bounds.width:.1f}x{bounds.height:.1f} mm"
     print(f"tracing the {frame.shape.value} of {size} at ({bounds.x:.1f}, {bounds.y:.1f})")
-    device.frame(frame, args.power)
+    note = device.frame(frame, args.power)
+    if note:
+        print(note)
     device.close()
     return 0
 
@@ -194,7 +194,7 @@ def main(argv: list[str] | None = None) -> int:
     frame.add_argument("--power", type=int, default=1)
     frame.add_argument(
         "--shape",
-        choices=("box", "centre", "circle", "outline"),
+        choices=[shape.value for shape in FrameShape],
         default="box",
         help="trace the box, a dot on its centre, the largest circle inside it, or the design's outlines",
     )

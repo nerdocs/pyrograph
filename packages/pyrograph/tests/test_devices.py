@@ -246,6 +246,23 @@ def test_the_cli_refuses_a_frame_off_the_bed(tmp_path, capsys):
     assert "tracing" not in capsys.readouterr().out
 
 
+def test_the_cli_says_when_a_frame_switched_outline_preview_on(tmp_path, capsys, monkeypatch):
+    from argparse import Namespace
+
+    from pyrograph import __main__ as cli
+    from pyrograph.devices.laserpecker import OUTLINE_PREVIEW_SWITCHED_ON
+    from pyrograph.document import Document, Layer, Path, PathObject
+    from pyrograph.document.serialize import save_pyg
+
+    device = LaserPeckerDevice.mock(sw_version=800)
+    device.driver.transport.settings["g_view"] = 1
+    monkeypatch.setattr(cli, "_open_device", lambda args: device)
+    design = tmp_path / "design.pyg"
+    save_pyg(Document(layers=[Layer(objects=[PathObject(path=Path.rect(40, 50, 30, 30))])]), design)
+    cli.main(["frame", str(design), "--shape", "circle"])
+    assert OUTLINE_PREVIEW_SWITCHED_ON in capsys.readouterr().out
+
+
 def test_an_lp5_refuses_a_circle_off_the_bed_before_sending_anything():
     """It used to fail encoding the path file, as struct's "'H' format requires 0 <= number <= 65535"."""
     device = LaserPeckerDevice.mock(sw_version=800)

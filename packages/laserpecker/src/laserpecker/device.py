@@ -213,8 +213,10 @@ class LaserPecker:
         xs = [x for line in polylines for x, _ in line]
         ys = [y for line in polylines for _, y in line]
         # The box in 0.1 mm, as LDS' getBound(…, 10) rounds it; the points are measured from its corner.
-        nx, ny = max(0, math.floor(min(xs) * 10)), max(0, math.floor(min(ys) * 10))
-        width, height = math.ceil(max(xs) * 10) - nx, math.ceil(max(ys) * 10) - ny
+        # Rounded first: an edge computed as 0.1 + 0.2 would otherwise widen the box by a whole tenth.
+        left, top, right, bottom = (round(edge * 10, 6) for edge in (min(xs), min(ys), max(xs), max(ys)))
+        nx, ny = max(0, math.floor(left)), max(0, math.floor(top))
+        width, height = math.ceil(right) - nx, math.ceil(bottom) - ny
         origin_x, origin_y = nx / 10, ny / 10
         payload = p.path_payload([[(x - origin_x, y - origin_y) for x, y in line] for line in polylines])
         file_id = p.file_id_for_path(payload, nx, ny, width, height)
